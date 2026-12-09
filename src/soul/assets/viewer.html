@@ -1,0 +1,340 @@
+﻿<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Soul graph</title>
+<style>
+:root {
+  color-scheme: light;
+  font: 14px/1.5 system-ui, sans-serif;
+  color: #1e2c2b;
+  background: #f5f7f4;
+  --panel: #fff;
+  --line: #dce4df;
+  --ink-muted: #526460;
+  --accent: #13685a;
+  --accent-light: #e3f3ec;
+  --graph: #edf2ee;
+}
+* { box-sizing: border-box; }
+body { margin: 0; display: grid; min-height: 100dvh; grid-template-rows: auto 1fr; }
+button, input, select { font: inherit; color: inherit; }
+button { cursor: pointer; }
+button, input, select {
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--panel);
+  padding: 8px 12px;
+}
+button:hover { border-color: var(--accent); background: var(--accent-light); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+h1, h2, h3, p { margin: 0; }
+.site-header {
+  padding: 20px clamp(16px, 4vw, 52px);
+  display: flex; align-items: center; gap: 18px; justify-content: space-between;
+  border-bottom: 1px solid var(--line);
+  background: var(--panel);
+}
+.brand { display: flex; align-items: center; gap: 13px; min-width: 0; }
+.brand svg { width: 32px; height: 32px; flex: 0 0 auto; color: var(--accent); }
+h1 { font-size: 20px; letter-spacing: -.035em; line-height: 1.2; }
+#project, #totals, #count, .hint { color: var(--ink-muted); font-size: .9rem; overflow-wrap: anywhere; }
+main {
+  display: grid; gap: 12px; align-content: start;
+  width: min(100%, 1640px); margin: auto;
+  padding: clamp(12px, 2.5vw, 36px);
+}
+.toolbar {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+}
+#search { width: min(100%, 340px); flex: 1 1 185px; }
+#count { margin-left: auto; }
+.workspace {
+  display: grid; grid-template-columns: minmax(0, 1fr) minmax(270px, 330px);
+  min-height: min(67dvh, 780px);
+  border: 1px solid var(--line); border-radius: 12px;
+  overflow: hidden; background: var(--panel);
+}
+.canvas {
+  min-width: 0; min-height: 320px; position: relative;
+  background: radial-gradient(circle, #cbd8d0 1px, transparent 1px) 0 0 / 18px 18px, var(--graph);
+}
+#graph { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; }
+#empty { position: absolute; inset: 0; place-content: center; margin: 12px; pointer-events: none; text-align: center; }
+#empty:not([hidden]) { display: grid; }
+.canvas .hint {
+  position: absolute; bottom: 12px; left: 12px;
+  padding: 5px 8px; border: 1px solid var(--line); border-radius: 6px;
+  background: var(--panel); pointer-events: none;
+}
+aside { border-left: 1px solid var(--line); padding: 18px; min-width: 0; max-height: 70dvh; overflow: auto; }
+aside section + section { margin-top: 18px; border-top: 1px solid var(--line); padding-top: 15px; }
+h2 { line-height: 1.28; font-size: 1.15rem; overflow-wrap: anywhere; }
+h3 { font-size: .87rem; }
+#kind { color: var(--accent); margin-bottom: 4px; font-size: .8rem; font-weight: 650; }
+dl { margin: 14px 0; display: grid; gap: 8px; }
+dt { color: var(--ink-muted); font-size: .8rem; }
+dd { margin: 1px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.list { display: grid; gap: 5px; margin-top: 8px; }
+.list button { width: 100%; text-align: left; overflow-wrap: anywhere; padding: 6px 9px; }
+.list button span { display: block; color: var(--ink-muted); font-size: .77rem; }
+.legend { display: flex; flex-wrap: wrap; gap: 5px 14px; padding: 0 4px; }
+.legend span { display: inline-flex; align-items: center; gap: 5px; color: var(--ink-muted); font-size: .84rem; }
+.legend i { width: 8px; height: 8px; border-radius: 50%; }
+.node { cursor: pointer; stroke: white; stroke-width: 1.3; }
+.node:focus, .node.selected { stroke: #152d28; stroke-width: 2.3; outline: none; }
+.edge { stroke: #82968e; stroke-opacity: .59; }
+.edge.selected { stroke: var(--accent); stroke-width: 1.8; stroke-opacity: .9; }
+.label {
+  fill: #213831; font-size: 10px; font-weight: 650; pointer-events: none;
+  paint-order: stroke; stroke: var(--graph); stroke-width: 3px;
+}
+@media (max-width: 740px) {
+  .workspace { grid-template-columns: 1fr; grid-template-rows: minmax(350px, 55dvh) auto; }
+  aside { border-left: 0; border-top: 1px solid var(--line); max-height: none; }
+}
+@media (max-width: 420px) {
+  #count { margin-left: 0; width: 100%; }
+  #totals { max-width: 100px; text-align: right; }
+}
+</style>
+</head>
+<body>
+<header class="site-header">
+  <div class="brand">
+    <svg viewBox="0 0 32 32" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2">
+      <path d="M8 23L16 8l8 15H8"/>
+      <circle cx="8" cy="23" r="3" fill="white"/><circle cx="16" cy="8" r="3" fill="white"/><circle cx="24" cy="23" r="3" fill="white"/>
+    </svg>
+    <div><h1>Soul graph</h1><p id="project"></p></div>
+  </div>
+  <span id="totals"></span>
+</header>
+<main>
+  <div class="toolbar">
+    <input id="search" type="search" aria-label="Search graph nodes" placeholder="Find a rule, skill, file, or symbol">
+    <select id="view" aria-label="Graph view">
+      <option value="memory">Memory</option>
+      <option value="full">Full graph</option>
+    </select>
+    <select id="type" aria-label="Filter by node type"><option value="">All types</option></select>
+    <button id="reset" type="button">Fit graph</button>
+    <span id="count" role="status"></span>
+  </div>
+  <div class="workspace">
+    <section class="canvas" aria-label="Graph canvas">
+      <svg id="graph" role="group" aria-label="Interactive graph"></svg>
+      <p id="empty" hidden>No nodes match. Try another search or type.</p>
+      <p class="hint">Drag to pan. Scroll or pinch to zoom.</p>
+    </section>
+    <aside aria-label="Node inspector">
+      <section id="search-results" hidden>
+        <h3 id="match-count">Matches</h3>
+        <div class="list" id="matches"></div>
+      </section>
+      <section>
+        <p id="kind"></p>
+        <h2 id="title">Select a node</h2>
+        <dl id="details"></dl>
+        <div id="relationship-list" hidden>
+          <h3>Relationships</h3>
+          <div class="list" id="relationships"></div>
+        </div>
+      </section>
+    </aside>
+  </div>
+  <div id="legend" class="legend" aria-label="Node type legend"></div>
+</main>
+<script>/* D3_LIBRARY */</script>
+<script id="snapshot" type="application/json">/* GRAPH_DATA */</script>
+<script>
+"use strict";
+const snapshot = JSON.parse(document.getElementById("snapshot").textContent);
+const byId = new Map(snapshot.nodes.map(node => [node.id, node]));
+const memory = new Set(["Project", "SoulRule", "Skill", "Step", "Persona", "SubTask",
+                        "Finding", "FailedAttempt", "Decision"]);
+const palette = {
+  Project: "#155e52", SoulRule: "#ab4e38", Skill: "#276eaa", Step: "#6278a3",
+  Persona: "#744ca3", SubTask: "#9b641c", Finding: "#247759", FailedAttempt: "#b43c50",
+  Decision: "#805623", TechStack: "#517d51", File: "#426b78", Directory: "#62745e",
+  Source: "#75665c", Symbol: "#788487"
+};
+const text = new Intl.NumberFormat();
+const color = label => palette[label] || "#5a6863";
+const element = id => document.getElementById(id);
+const filter = element("type"), search = element("search"), view = element("view");
+const svg = d3.select("#graph"), viewport = svg.append("g");
+const zoom = d3.zoom().scaleExtent([0.03, 10])
+  .on("zoom", event => viewport.attr("transform", event.transform));
+svg.call(zoom);
+const labels = [...new Set(snapshot.nodes.map(node => node.label))].sort();
+for (const label of labels) filter.add(new Option(label, label));
+
+const project = snapshot.nodes.find(node => node.label === "Project");
+element("project").textContent = project?.data.name || "";
+element("totals").textContent = text.format(snapshot.nodes.length) + " nodes · " +
+  text.format(snapshot.links.length) + " links";
+const linksByNode = d3.group(snapshot.links.flatMap(link => link.source === link.target
+  ? [{id: link.source, link}] : [{id: link.source, link}, {id: link.target, link}]), entry => entry.id);
+const connections = id => (linksByNode.get(id) || []).map(entry => entry.link);
+const name = node => {
+  const data = node.data;
+  if (node.label === "Step") return "Step " + String(data.id).split(":").at(-1);
+  return data.name || data.role || data.path || data.id || node.label;
+};
+const labelText = node => {
+  const value = name(node);
+  return value.length > 32 ? value.slice(0, 30) + "…" : value;
+};
+const searchText = new Map(snapshot.nodes.map(node =>
+  [node.id, (node.label + " " + JSON.stringify(node.data)).toLowerCase()]));
+let simulation, selected = project?.id;
+
+function fit() {
+  const {width, height} = svg.node().getBoundingClientRect();
+  const extent = viewport.node().getBBox();
+  const scale = extent.width && extent.height
+    ? Math.max(0.03, Math.min(2, (width - 36) / extent.width, (height - 60) / extent.height))
+    : 1;
+  svg.call(zoom.transform, d3.zoomIdentity.translate(width / 2, height / 2).scale(scale)
+    .translate(-extent.x - extent.width / 2, -extent.y - extent.height / 2));
+}
+
+function nodeButton(node, label, action) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.textContent = name(node);
+  const caption = document.createElement("span");
+  caption.textContent = label;
+  button.append(caption);
+  button.addEventListener("click", action);
+  return button;
+}
+
+function highlight() {
+  viewport.selectAll(".node").classed("selected", node => node.id === selected);
+  viewport.selectAll(".edge").classed("selected", link => link.source.id === selected || link.target.id === selected);
+}
+
+function select(node) {
+  selected = node.id;
+  highlight();
+  element("kind").textContent = node.label;
+  element("title").textContent = name(node);
+  const details = element("details"), related = element("relationships");
+  details.replaceChildren();
+  related.replaceChildren();
+  for (const [key, value] of Object.entries(node.data)) {
+    if (value === "" || value === null || (Array.isArray(value) && value.length === 0)) continue;
+    const row = document.createElement("div"), term = document.createElement("dt");
+    const definition = document.createElement("dd");
+    term.textContent = key.replaceAll("_", " ");
+    definition.textContent = Array.isArray(value) ? value.join(", ") : String(value);
+    row.append(term, definition);
+    details.append(row);
+  }
+  const neighborhood = connections(node.id);
+  element("relationship-list").hidden = neighborhood.length === 0;
+  for (const link of neighborhood) {
+    const outgoing = link.source === node.id;
+    const neighbor = byId.get(outgoing ? link.target : link.source);
+    const relation = link.type.toLowerCase().replaceAll("_", " ");
+    const order = link.data.order === undefined ? "" : " " + link.data.order;
+    const direction = outgoing ? "Outgoing" : "Incoming";
+    related.append(nodeButton(neighbor, direction + " · " + relation + order, () => {
+      search.value = "";
+      filter.value = "";
+      if (!memory.has(neighbor.label)) view.value = "full";
+      select(neighbor);
+      draw();
+    }));
+  }
+}
+
+function draw() {
+  simulation?.stop();
+  viewport.selectAll("*").remove();
+  const query = search.value.trim().toLowerCase();
+  const eligible = snapshot.nodes.filter(node => filter.value ? node.label === filter.value
+    : query || view.value === "full" || memory.has(node.label));
+  const matched = query ? eligible.filter(node => searchText.get(node.id).includes(query)) : eligible;
+  const visible = new Set(matched.map(node => node.id));
+  if (query && !filter.value) {
+    for (const node of matched) {
+      for (const link of connections(node.id)) {
+        visible.add(link.source);
+        visible.add(link.target);
+      }
+    }
+  }
+  const nodes = snapshot.nodes.filter(node => visible.has(node.id)).map(node => ({...node}));
+  const links = snapshot.links.filter(link => visible.has(link.source) && visible.has(link.target))
+    .map(link => ({...link}));
+  element("count").textContent = text.format(nodes.length) + " shown";
+  element("empty").hidden = nodes.length !== 0;
+  element("search-results").hidden = !query;
+  element("match-count").textContent = matched.length > 30
+    ? "First 30 of " + text.format(matched.length) + " matches"
+    : text.format(matched.length) + (matched.length === 1 ? " match" : " matches");
+  element("matches").replaceChildren(...(query ? matched.slice(0, 30).map(node =>
+    nodeButton(node, node.label, () => select(node))) : []));
+  const visibleLabels = [...new Set(nodes.map(node => node.label))].sort();
+  element("legend").replaceChildren(...visibleLabels.map(label => {
+    const item = document.createElement("span"), dot = document.createElement("i");
+    dot.style.background = color(label);
+    item.append(dot, label);
+    return item;
+  }));
+
+  const line = viewport.append("g").selectAll("line").data(links).join("line").attr("class", "edge");
+  line.append("title").text(link => link.type);
+  const group = viewport.append("g").selectAll("g").data(nodes).join("g");
+  const circles = group.append("circle").attr("class", "node")
+    .attr("r", node => node.label === "Project" ? 9 : memory.has(node.label) ? 6 : 4.5)
+    .attr("fill", node => color(node.label)).attr("tabindex", nodes.length <= 100 ? 0 : -1)
+    .attr("role", "button").attr("aria-label", node => node.label + " " + name(node))
+    .on("click", (_, node) => select(node))
+    .on("keydown", (event, node) => {
+      if (event.key === "Enter" || event.key === " ") {
+        event.preventDefault();
+        select(node);
+      }
+    });
+  circles.append("title").text(node => node.label + " / " + name(node));
+  group.filter(node => nodes.length <= 24 || ["Project", "Skill", "Persona", "SoulRule"].includes(node.label))
+    .append("text").attr("class", "label").attr("x", 10).attr("y", 3).text(labelText);
+
+  const place = () => {
+    line.attr("x1", link => link.source.x).attr("y1", link => link.source.y)
+      .attr("x2", link => link.target.x).attr("y2", link => link.target.y);
+    group.attr("transform", node => "translate(" + node.x + "," + node.y + ")");
+  };
+  simulation = d3.forceSimulation(nodes).stop()
+    .force("link", d3.forceLink(links).id(node => node.id).distance(76))
+    .force("charge", d3.forceManyBody().strength(-108))
+    .force("center", d3.forceCenter()).force("collision", d3.forceCollide(16))
+    .on("tick", place);
+  simulation.tick(nodes.length < 180 ? 120 : 55);
+  place();
+  highlight();
+  fit();
+  circles.call(d3.drag().on("start", (event, node) => {
+    if (!event.active) simulation.alphaTarget(.22).restart();
+    node.fx = node.x; node.fy = node.y;
+  }).on("drag", (event, node) => {
+    node.fx = event.x; node.fy = event.y;
+  }).on("end", (event, node) => {
+    if (!event.active) simulation.alphaTarget(0);
+    node.fx = null; node.fy = null;
+  }));
+}
+search.addEventListener("input", draw);
+filter.addEventListener("change", draw);
+view.addEventListener("change", draw);
+element("reset").addEventListener("click", fit);
+draw();
+if (project) select(project);
+</script>
+</body>
+</html>
