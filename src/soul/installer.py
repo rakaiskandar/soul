@@ -1,0 +1,157 @@
+"""Native agent configuration and bootstrap installation."""
+
+from enum import Enum
+import json
+import os
+from pathlib import Path
+import shutil
+import sys
+
+import tomlkit
+
+from .db import DB_PATH, SoulError
+from .parser import BOOTSTRAP, read_text
+from .report import write_atomic
+
+class Platform(str, Enum):
+    auto = "auto"
+    agents = "agents"
+    claude = "claude"
+    gemini = "gemini"
+    cursor = "cursor"
+    codex = "codex"
+    all = "all"
+
+VENDORS = tuple(platform.value for platform in Platform
+                if platform not in {Platform.auto, Platform.all})
+DESCRIPTION = "Load project rules, procedures, and shared findings from Soul."
+DEFAULT_SERVER = {"command": "soul-mcp", "args": ["--db", DB_PATH.as_posix()]}
+SLASH_PROMPT = """Use the Soul MCP server for this request.
+For status, inspect the soul://anchors resource or run soul stats.
+For a task, call get_task_context with the request, its project-relative target path
+if known, and a token budget of 1000. Follow the returned rules and ordered steps.
+Use dispatch_subtask before delegating and reuse its findings. Record verified
+findings, failed attempts, and significant decisions in the shared graph.
+If Soul reports a circuit breaker, change strategy before attempting the action again.
+If the graph is missing, run soul init from the repository root.
+"""
+BOOTSTRAP_TEXT = """<!-- soul:begin -->
+# Soul agent bootstrap
+
+Soul stores this repository's rules, procedures, and shared agent findings in
+`.soul/graph.rl`.
+
+## Turn 1
+
+- Call Soul's `get_task_context` with the user's intent.
+- Include the project-relative target path when known and start with a 1,000-token budget.
+- Follow the applicable rules and selected procedure.
+- Use the returned findings to avoid repeating repository scans.
+- Read source files as needed for the task. Load skill documents through Soul on demand.
+- If the graph is missing, run `soul init`. Use `soul query "<intent>"` without MCP.
+
+## Delegation and verification
+
+- Use `dispatch_subtask` to obtain a persona's lens and scoped context.
+- Save evidence with `record_finding` and choices with `record_decision`.
+- Log failed actions with `log_failed_attempt`. Change strategy when it trips the circuit breaker.
+- Run focused verification before completing the task.
+
+Use `/soul` for graph-guided work or `soul stats` for a quick graph summary.
+<!-- soul:end -->
+"""
+
+def read_mapping(path, decoder):
+    if not path.exists():
+        return decoder("{}") if decoder is json.loads else decoder("")
+    try:
+        result = decoder(read_text(path))
+    except ValueError as exc:
+        raise SoulError(f"Invalid config {path}: {exc}") from exc
+    if not hasattr(result, "setdefault"):
+        raise SoulError(f"Expected a configuration mapping in {path}.")
+    return result
+
+def merge_server(path, config, key, server, *, legacy=None):
+    servers = config.setdefault(key, {})
+    if not hasattr(servers, "setdefault"):
+        raise SoulError(f"{key} must be a mapping in {path}.")
+    existing = servers.setdefault("soul", server)
+    if not hasattr(existing, "setdefault"):
+        raise SoulError(f"Soul's entry must be a mapping in {path}.")
+    if legacy and all(existing.get(field) == value for field, value in legacy.items()):
+        existing.update(server)
+    for field, value in server.items():
+        if existing.setdefault(field, value) != value:
+            raise SoulError(f"Existing Soul {field} in {path} differs. Reconcile that entry before installing.")
+    return existing
+
+def installed_server(db_path=DB_PATH):
+    python = Path(sys.executable).absolute()
+    launcher = python.with_name("soul-mcp.exe" if os.name == "nt" else "soul-mcp")
+    executable = str(launcher) if launcher.is_file() else shutil.which("soul-mcp")
+    args = ["--db", db_path.as_posix()]
+    if executable:
+        return {"command": str(Path(executable).absolute()), "args": args}
+    return {"command": str(python), "args": ["-m", "soul.server", *args]}
+
+
+def codex_config(path, *, cwd=None):
+    config = read_mapping(path, tomlkit.parse)
+    entry = merge_server(path, config, "mcp_servers", installed_server(), legacy=DEFAULT_SERVER)
+    if cwd is not None:
+        entry.setdefault("cwd", str(cwd.resolve()))
+    return tomlkit.dumps(config)
+
+def add_bootstrap(root):
+    path = root / "AGENTS.md"
+    text = read_text(path) if path.exists() else ""
+    if BOOTSTRAP.search(text):
+        updated = BOOTSTRAP.sub(lambda _: BOOTSTRAP_TEXT.rstrip(), text, count=1)
+    else:
+        updated = BOOTSTRAP_TEXT + ("\n" + text if text else "")
+    write_atomic(path, updated)
+
+def configure(root: Path, platform: Platform, *, user=False):
+    detected = [name for name in VENDORS if (root / f".{name}").is_dir()]
+    if platform == Platform.all:
+        selected = VENDORS
+    elif platform == Platform.auto:
+        selected = detected or ["agents"]
+    else:
+        selected = [platform.value]
+
+    server = installed_server(DB_PATH if user else root.resolve() / DB_PATH)
+    changes = []
+    for name in selected:
+        directory = root / f".{name}"
+        if name == "codex":
+            config_path = directory / "config.toml"
+            changes.append((config_path, codex_config(config_path, cwd=None if user else root)))
+            changes.append((directory / "prompts/soul.md",
+                            f"---\ndescription: {DESCRIPTION}\n---\n\n{SLASH_PROMPT}"))
+            continue
+        if name == "claude":
+            config_path = root / (".claude.json" if user else ".mcp.json")
+        elif name == "gemini":
+            config_path = directory / "settings.json"
+        else:
+            config_path = directory / "mcp.json"
+        config = read_mapping(config_path, json.loads)
+        merge_server(config_path, config, "mcpServers", server, legacy=DEFAULT_SERVER)
+        changes.append((config_path, json.dumps(config, indent=2, ensure_ascii=False) + "\n"))
+        if name in {"agents", "claude"}:
+            changes.append((directory / "skills/soul/SKILL.md",
+                            f"---\nname: soul\ndescription: {DESCRIPTION}\n---\n\n{SLASH_PROMPT}"))
+        elif name == "gemini":
+            command = tomlkit.document()
+            command["description"] = DESCRIPTION
+            command["prompt"] = SLASH_PROMPT + "\nTask: {{args}}"
+            changes.append((directory / "commands/soul.toml", tomlkit.dumps(command)))
+        else:
+            changes.append((directory / "commands/soul.md", SLASH_PROMPT))
+    for path, text in changes:
+        write_atomic(path, text)
+    if not user:
+        add_bootstrap(root)
+    return selected
