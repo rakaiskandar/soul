@@ -1,0 +1,23 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "soul"
+version = "0.1.0"
+description = "Portable graph memory, procedural skills, and subagent routing"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "fastmcp>=4.2.7,<5",
+    "filelock>=3.16",
+    "pyyaml>=6.0.4",
+    "relate-db>=1.5.0,<2",
+    "rich>=15.0.0",
+    "tiktoken>=0.14.0",
+    "tomlkit>=0.13",
+    "typer>=0.29.3",
+]
+
+[dependency-groups]
+dev = ["fastapi>=0.115", "httpx>=0.28"]
