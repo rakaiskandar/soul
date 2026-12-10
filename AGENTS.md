@@ -11,7 +11,8 @@ Soul stores this repository's rules, procedures, and shared agent findings in
 - Follow the applicable rules and selected procedure.
 - Use the returned findings to avoid repeating repository scans.
 - Read source files as needed for the task. Load skill documents through Soul on demand.
-- If the graph is missing, run `soul init`. Use `soul query "<intent>"` without MCP.
+- The first MCP task-context request initializes/synchronizes the graph, including supported skill folders.
+- Without MCP, run `soul query "<intent>"` to synchronize and retrieve; use `soul init .` to refresh reports and viewer.
 
 ## Delegation and verification
 

@@ -36,4 +36,19 @@ SKILLS = {
         ("Select checks that exercise the changed behavior.", "test", "verify-before-done"),
         ("Record the exact commands and outcomes, including any failures.", "record", "never-guess-twice"),
     ]),
+    "feature-discovery": ("brainstorm discovery explore feature idea requirements product scope acceptance criteria", [
+        ("Clarify the user problem, constraints, and evidence before proposing a solution.", "ask", "repository-boundaries"),
+        ("Compare a small set of viable approaches, tradeoffs, risks, and acceptance criteria.", "plan", "minimal-diffs"),
+        ("Record the agreed direction and unresolved questions; write an ADR when the choice changes architecture.", "record", "verify-before-done"),
+    ]),
+    "architecture-decision": ("architecture decision adr design tradeoff choose alternative document rationale", [
+        ("State the context and constraints that require a decision.", "search", "repository-boundaries"),
+        ("Compare realistic alternatives and their costs, risks, and reversibility.", "plan", "minimal-diffs"),
+        ("Record the chosen option, rationale, rejected alternatives, and expected consequences.", "record", "verify-before-done"),
+    ]),
+    "release-readiness": ("release ship publish deploy version changelog release notes", [
+        ("Inspect release instructions, changed files, versioning policy, and required changelog updates.", "search", "repository-boundaries"),
+        ("Run the documented release checks and record exact commands and outcomes.", "test", "verify-before-done"),
+        ("Summarize the release contents and remaining risks; get required approval before publishing or deploying.", "record", "minimal-diffs"),
+    ]),
 }

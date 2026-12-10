@@ -33,7 +33,8 @@ if known, and a token budget of 1000. Follow the returned rules and ordered step
 Use dispatch_subtask before delegating and reuse its findings. Record verified
 findings, failed attempts, and significant decisions in the shared graph.
 If Soul reports a circuit breaker, change strategy before attempting the action again.
-If the graph is missing, run soul init from the repository root.
+The first MCP request initializes and synchronizes the graph, including supported skills.
+Without MCP, run `soul query "<intent>"` to synchronize and retrieve context.
 """
 BOOTSTRAP_TEXT = """<!-- soul:begin -->
 # Soul agent bootstrap
@@ -48,7 +49,8 @@ Soul stores this repository's rules, procedures, and shared agent findings in
 - Follow the applicable rules and selected procedure.
 - Use the returned findings to avoid repeating repository scans.
 - Read source files as needed for the task. Load skill documents through Soul on demand.
-- If the graph is missing, run `soul init`. Use `soul query "<intent>"` without MCP.
+- The first MCP task-context request initializes and synchronizes the graph, including skills.
+- Without MCP, run `soul query "<intent>"` to sync and retrieve; use `soul init .` to refresh reports.
 
 ## Delegation and verification
 

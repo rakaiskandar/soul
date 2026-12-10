@@ -16,11 +16,12 @@ Use one embedded Relate file per project at `.soul/graph.rl`. A Python CLI compi
 | --- | --- | --- |
 | Rules | Immutable starter rules and project or directory rules linked by `GOVERNED_BY` | Resolve the target's applicable rules before choosing a procedure. The `soul://anchors` resource exposes the compact starter set. |
 | Procedures | Skills, ordered steps, and links to supporting rules via `ENFORCES` | Use manifest-derived technology tags and task intent to choose candidate skills. Follow the ordered step and rule relationships to build context. |
+| Project documents | Markdown files under `docs/`, split into heading-level `DocSection` nodes | Rank requirement and design sections against the task and target path, then include matching prior findings within the token budget. |
 | Shared agent memory | Persona lenses, subtasks, findings, failed attempts, and decisions | Give a delegated task its persona and prior evidence. Count failed attempts by stable action signature and warn the caller to change strategy on the second failure. |
 
 ```mermaid
 flowchart LR
-    Inputs["AGENTS.md, SKILL.md, and manifests"] --> Init["soul init / import-skills"]
+    Inputs["AGENTS.md, supported SKILL.md folders, manifests, config.json"] --> Init["first MCP retrieval / soul query / soul init"]
     CLI["soul CLI"] --> Operations["Shared Python graph operations"]
     Agent["Coding agent"] --> MCP["soul-mcp over stdio"]
     MCP --> Operations
@@ -43,6 +44,7 @@ The two entry points use `open_db` to acquire an advisory file lock, open Relate
 - Repositories can copy or version the graph alongside their source. The graph also contains agent-submitted content, so its records need review before sharing.
 - Rebuilding the index captures changes to source instructions. The optional Git hook handles post-commit refreshes, and the generated Markdown report and HTML viewer are snapshots.
 - The token budget applies to the returned task context. If the applicable rules alone exceed that budget, Soul reports the required minimum.
+- `.soul/config.json` is the editable project source for personas and custom rules; Soul compiles it into the graph during synchronization. Skills in supported agent folders are discovered automatically on first MCP retrieval and CLI query.
 - The host agent launches subagents and acts on circuit-breaker warnings. Soul supplies their context and persists their actions.
 - Every participating CLI or MCP process needs access to the same local store and advisory lock to share current state.
 
@@ -52,4 +54,5 @@ The two entry points use `open_db` to acquire an advisory file lock, open Relate
 - [Repository and skill compiler](../../src/soul/parser.py)
 - [Task context and token accounting](../../src/soul/retrieval.py)
 - [MCP resource, prompt, and tools](../../src/soul/server.py)
+- [Controlled Markdown versus graph benchmark](../../eval/run_benchmark.py)
 - [ADR 001: Stack-neutral starter rules and skills](adr-001-stack-neutral-defaults.md)

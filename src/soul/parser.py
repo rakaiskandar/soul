@@ -244,19 +244,18 @@ def kind_for(relative):
         return "policy"
     if path.name == "SKILL.md":
         return "skill"
+    if path.parts[0].lower() == "docs":
+        return "document"
     return "reference"
 
-def collect_documents(root, *, external=False):
+def collect_documents(root):
     pending = deque()
     for path in walk(root):
         relative = path.relative_to(root).as_posix()
         parts = PurePosixPath(relative).parts
-        if external:
-            if path.suffix.lower() == ".md":
-                pending.append(relative)
-        elif (path.name == "AGENTS.md" and not any(p.startswith(".") for p in parts[:-1])) or (
+        if (path.name == "AGENTS.md" and not any(p.startswith(".") for p in parts[:-1])) or (
             parts[0] in PLATFORMS and path.name == "SKILL.md"
-        ):
+        ) or (parts[0].lower() == "docs" and path.suffix.lower() == ".md"):
             pending.append(relative)
     seen = {}
     while pending:
@@ -268,8 +267,6 @@ def collect_documents(root, *, external=False):
                 or any(part in IGNORED for part in PurePosixPath(relative).parts)):
             continue
         kind = kind_for(relative)
-        if external and kind == "policy":
-            kind = "reference"
         doc = seen[relative] = parse_document(path, relative, kind)
         pending.extend(link.split("#", 1)[0] for link in reference_paths(doc, doc.body))
     return sorted(seen.values(), key=lambda doc: doc.path)
@@ -278,14 +275,14 @@ def save_document(db, namespace, doc, references):
     from .retrieval import tokens
 
     source = f"{namespace}:{doc.path}"
-    declares_rules = doc.kind != "skill" or doc.path in references
+    declares_rules = doc.kind not in {"skill", "document"} or doc.path in references
     digest = sha256(f"{doc.kind}\0{declares_rules}\0{doc.text}".encode()).hexdigest()
     known = rows(db, "MATCH (s:Source {id:$id}) RETURN s.digest AS digest", id=source)
     if known and known[0]["digest"] == digest:
         return
     rows(db, """
         MATCH (s:Source {id:$id})-[:DECLARES]->(n)
-        WHERE n:Step OR n:Skill OR n:SoulRule
+        WHERE n:Step OR n:Skill OR n:SoulRule OR n:Document OR n:DocSection
         DETACH DELETE n
     """, id=source)
     rows(db, """
@@ -312,6 +309,44 @@ def save_document(db, namespace, doc, references):
         stack = sorted({normalize_tech(tag)
                         for tag in tags if isinstance(tag, str) and tag.strip()}) if isinstance(tags, list) else []
         save_skill(db, source, name, intent, source, source, stack, skill_steps(doc))
+    elif doc.kind == "document":
+        title = next((heading for heading, _ in sections(doc.body) if heading),
+                     PurePosixPath(doc.path).stem.replace("-", " ").replace("_", " ").title())
+        parts = PurePosixPath(doc.path).parts
+        doc_type = "prd" if any(part.lower() in {"prd", "prds", "requirements"} for part in parts) \
+            or re.search(r"\bPRD\b|product requirements", doc.body[:4000], re.I) else "document"
+        rows(db, """
+            MERGE (d:Document {path:$path})
+            SET d.title=$title, d.kind=$kind, d.source=$source
+        """, path=doc.path, title=title, kind=doc_type, source=source)
+        rows(db, """
+            MATCH (d:Document {path:$path})-[:HAS_SECTION]->(section:DocSection)
+            DETACH DELETE section
+        """, path=doc.path)
+        document_sections = list(sections(doc.body))
+        if not any(heading for heading, _ in document_sections):
+            document_sections = [(title, doc.body.splitlines())]
+        section_records = []
+        for order, (heading, lines) in enumerate(document_sections):
+            content = "\n".join(lines).strip()
+            if not content:
+                continue
+            section_id = f"{doc.path}#{slug(heading) or 'overview'}"
+            section_records.append({"id": section_id, "heading": heading or title,
+                                    "text": content, "order": order})
+        rows(db, """
+            MATCH (d:Document {path:$path})
+            UNWIND $sections AS item
+            CREATE (d)-[:HAS_SECTION]->(:DocSection {id:item.id, path:$path,
+                heading:item.heading, text:item.text, position:item.order})
+        """, path=doc.path, sections=section_records)
+        rows(db, """
+            MATCH (s:Source {id:$source}), (d:Document {path:$path})
+            MERGE (s)-[:COMPILED_AS]->(d)
+            MERGE (s)-[:DECLARES]->(d)
+            WITH s, d MATCH (d)-[:HAS_SECTION]->(section:DocSection)
+            MERGE (s)-[:DECLARES]->(section)
+        """, source=source, path=doc.path)
     if declares_rules:
         directory = PurePosixPath(doc.path).parent.as_posix()
         for heading, lines in sections(doc.body):
@@ -414,3 +449,6 @@ def sync_project(db, root, *, incremental=False):
         compile_documents(db, "project", collect_documents(root))
     index_files(db, root, changed)
     rows(db, "MATCH (p:Project {id:'project'}) SET p.revision=$revision", revision=revision)
+    from .project_config import sync_project_config
+
+    sync_project_config(db, root)

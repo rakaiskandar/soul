@@ -50,25 +50,24 @@ class SoulTests(unittest.TestCase):
         with open_db(self.store, create=True) as connection:
             sync_project(connection, self.root)
 
-    def test_import_cross_references_and_scoped_rules(self):
+    def test_auto_discover_cross_references_and_scoped_rules(self):
         self.put("pyproject.toml", "[project]\ndependencies=['fastapi']\n")
         self.put("service/AGENTS.md", "# Service\n- Service-only rule.\n")
         self.put("service/app.py", "def endpoint():\n    return 1\n")
-        pack = self.root / "external"
-        reference = self.put("external/guard/SAFETY.md", "# Change gate\nPreserve the API shape.\n")
-        self.put("external/one/SKILL.md", """---
+        reference = self.put(".agents/skills/route-audit/references/SAFETY.md", "# Change gate\nPreserve the API shape.\n")
+        self.put(".agents/skills/route-audit/SKILL.md", """---
 name: route-audit
 description: Audit a route
 tech: [fastapi]
 ---
 ## Procedure
-1. Run verification using [the gate](../guard/SAFETY.md#change-gate).
+1. Run verification using [the gate](references/SAFETY.md#change-gate).
    ```sh
    python -m unittest
    ```
 2. Record the result.
 """)
-        self.put("external/other/SKILL.md", """---
+        self.put(".codex/skills/route-audit-rust/SKILL.md", """---
 name: route-audit-rust
 description: Audit a route
 tech: [rust]
@@ -77,7 +76,6 @@ tech: [rust]
 """)
         self.init()
         with open_db(self.store) as connection:
-            compile_documents(connection, "import:external", collect_documents(pack, external=True))
             refs = rows(connection, """
                 MATCH (s:Step)-[:ENFORCES]->(r:SoulRule {scope:'@reference'})
                 RETURN s.instruction AS step, r.text AS rule
@@ -94,11 +92,12 @@ tech: [rust]
                 task_context(connection, "audit", token_budget=10)
 
         reference.write_text("# Change gate\nConfirm the generated schema.\n", encoding="utf-8")
+        self.init()
         with open_db(self.store) as connection:
-            compile_documents(connection, "import:external", collect_documents(pack, external=True))
             context = task_context(connection, "route audit", "service/app.py")
             self.assertIn("Confirm the generated schema.", context)
             self.assertNotIn("Preserve the API shape.", context)
+        self.assertTrue((self.root / ".soul/config.json").is_file())
 
     def test_stack_neutral_defaults_and_optional_stack_matching(self):
         self.put(".agents/skills/go-build/SKILL.md", """---
@@ -131,6 +130,50 @@ tech: [Go]
             self.assertIn("## feature-build", context)
             self.assertIn("established tools, build and verification workflows", context)
             self.assertNotIn(PREVIOUS_REPOSITORY_BOUNDARIES, context)
+
+    def test_document_context_is_compact_and_ignores_generic_words(self):
+        self.put("docs/prd/payments.md", "# Payments PRD\n## Refunds\n" +
+                 "Refund invoices through the billing provider. " * 300)
+        self.init()
+        with open_db(self.store) as connection:
+            generic = task_context(connection, "implement a feature in the project", token_budget=1000)
+            self.assertNotIn("Relevant project documents", generic)
+            context = task_context(connection, "fix refund invoices", token_budget=1000)
+            self.assertIn("## bug-fix", context)
+            self.assertIn("docs/prd/payments.md", context)
+            self.assertIn("[excerpt]", context)
+            self.assertLess(tokens(context), 600)
+
+    def test_docs_prd_sections_are_retrieved_with_findings(self):
+        self.put("docs/prd/checkout.md", """# Checkout PRD
+
+## Goal
+Let a signed-in customer save an address and reuse it on later purchases.
+
+## Acceptance criteria
+- Validate postal codes before saving.
+- Show a clear error when the address service is unavailable.
+""")
+        self.put("docs/architecture.md", "# Architecture\nUse the existing application service layer.\n")
+        self.init()
+        intent = "implement saved customer address checkout acceptance criteria"
+        with open_db(self.store) as connection:
+            document = rows(connection, """
+                MATCH (d:Document {path:'docs/prd/checkout.md'})
+                RETURN d.kind AS kind
+            """)
+            self.assertEqual(document, [{"kind": "prd"}])
+            context = task_context(connection, intent, token_budget=700)
+            self.assertIn("Relevant project documents", context)
+            self.assertIn("docs/prd/checkout.md#Acceptance criteria", context)
+            self.assertIn("Validate postal codes", context)
+            task = dispatch(connection, "Coder", "Implement checkout address requirements.",
+                            "docs/prd/checkout.md")
+            from soul.db import record_finding
+            record_finding(connection, task["subtask_id"], "docs/prd/checkout.md",
+                           "Postal code validation belongs before address persistence.")
+            next_context = task_context(connection, intent, token_budget=700)
+            self.assertIn("Postal code validation belongs before address persistence.", next_context)
 
     def test_installer_merges_all_platforms_idempotently(self):
         self.put("AGENTS.md", "# Team policy\n- Keep the original policy.\n")
@@ -184,7 +227,12 @@ startup_timeout_sec = 20
         self.assertNotIn("cwd", user_codex)
 
     def test_fastmcp_stdio_concurrent_failure_counts(self):
-        self.init()
+        self.put(".agents/skills/first-task/SKILL.md", """---
+name: first-task
+description: first retrieval smoke test
+---
+1. Use automatically discovered skill context.
+""")
 
         async def scenario():
             def client():
@@ -200,6 +248,10 @@ startup_timeout_sec = 20
                                          "add_persona", "edit_persona", "list_rules", "add_rule",
                                          "edit_rule", "retire_rule", "rule_history"})
                 self.assertIn("minimal-diffs", (await one.read_resource("soul://anchors"))[0].text)
+                first_context = await one.call_tool("get_task_context", {
+                    "intent": "first retrieval smoke test", "token_budget": 800,
+                })
+                self.assertIn("automatically discovered skill context", first_context.content[0].text)
                 self.assertIn("Soul graph status", (await one.get_prompt("soul")).messages[0].content.text)
                 prompt = await one.get_prompt("soul", {"task": "Fix the example"})
                 self.assertIn("get_task_context", prompt.messages[0].content.text)
@@ -308,6 +360,13 @@ startup_timeout_sec = 20
         command("persona", "edit", "docs reviewer", "--clear-tools")
         personas = json.loads(command("persona", "list").stdout)
         self.assertEqual(next(p["allowed_tools"] for p in personas if p["role"] == "Docs Reviewer"), [])
+        config_path = self.root / ".soul/config.json"
+        project_config = json.loads(config_path.read_text(encoding="utf-8"))
+        next(p for p in project_config["personas"] if p["role"] == "Docs Reviewer")["lens"] = "Review examples and links."
+        config_path.write_text(json.dumps(project_config, indent=2) + "\n", encoding="utf-8")
+        personas = json.loads(command("persona", "list").stdout)
+        self.assertEqual(next(p["lens"] for p in personas if p["role"] == "Docs Reviewer"),
+                         "Review examples and links.")
 
     @unittest.skipUnless(shutil.which("git"), "Git is required for the hook test")
     def test_post_commit_hook_updates_changed_file_and_preserves_existing_hook(self):

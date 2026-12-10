@@ -17,15 +17,16 @@ from rich.table import Table
 from rich.text import Text
 import typer
 
-from . import db, management
+from . import db, management, project_config
 from .installer import Platform, configure
-from .parser import collect_documents, compile_documents, git, read_text, sync_project
-from .report import REPORT_INTENT, metrics, render_reports, write_atomic, write_reports
+from .parser import git, read_text
+from .report import REPORT_INTENT, metrics, write_atomic
 from .retrieval import task_context, tokens
+from .synchronization import sync_root
 
 app = typer.Typer(
     no_args_is_help=True,
-    help="Repository rules, skills, and subagent memory. Start with soul init . in your project root.",
+    help="Portable coding-agent personas, task-routed skills, and shared project memory.",
 )
 rule_app = typer.Typer(no_args_is_help=True, help="Manage scoped Soul rules and their revisions.")
 persona_app = typer.Typer(no_args_is_help=True, help="Create and edit subagent personas.")
@@ -51,11 +52,7 @@ def cli_errors(func):
     return command
 
 def sync(root, *, incremental=False):
-    with db.open_db(root / db.DB_PATH, create=True) as connection:
-        sync_project(connection, root, incremental=incremental)
-        reports = render_reports(connection)
-        connection.commit()
-        write_reports(root, reports)
+    sync_root(root, incremental=incremental)
 
 def use_project():
     root = db.project_root()
@@ -101,22 +98,6 @@ def init(path: Path = typer.Argument(Path("."), exists=True, file_okay=False, re
     console.print(f"[cyan]Inspect[/cyan]  {command} stats")
     console.print(f'[cyan]Query[/cyan]    {command} query "implement feature and verify test" --budget 800')
 
-@app.command("import-skills")
-@cli_errors
-def import_skills(folder_path: Path = typer.Argument(..., exists=True, file_okay=False, resolve_path=True)):
-    """Compile an external Agent Skills pack, including local Markdown references."""
-    root, store = use_project()
-    docs = collect_documents(folder_path, external=True)
-    count = sum(doc.kind == "skill" for doc in docs)
-    if not count:
-        raise db.SoulError(f"No SKILL.md files found in {folder_path}.")
-    with db.open_db(store) as connection:
-        compile_documents(connection, f"import:{folder_path.name}", docs)
-        reports = render_reports(connection)
-        connection.commit()
-        write_reports(root, reports)
-    console.print(f"Compiled {count} skills from {folder_path.name}", markup=False)
-
 @app.command()
 @cli_errors
 def query(
@@ -125,7 +106,8 @@ def query(
     target: str = typer.Option("", "--target", help="Project-relative target file or directory."),
 ):
     """Print a token-budgeted task context."""
-    _, store = use_project()
+    root, store = use_project()
+    sync_root(root, refresh_reports=False)
     with db.open_db(store) as connection:
         context = task_context(connection, intent, target, budget)
     typer.echo(context)
@@ -145,8 +127,7 @@ def show_path(node_a: str, node_b: str):
         console.print(f"No path between {node_a} and {node_b}.", markup=False)
         return
     names = [f"{label}({node_name(node)})" for label, node in zip(result["labels"], result["nodes"])]
-    console.print(names[0] + "".join(f" -[{edge}]- {node}"
-                                    for edge, node in zip(result["edges"], names[1:])), markup=False)
+    console.print(names[0] + "".join(f" -[{edge}]- {node}" for edge, node in zip(result["edges"], names[1:])), markup=False)
 
 @app.command()
 @cli_errors
@@ -157,32 +138,24 @@ def explain(target: str):
         result = db.explain_target(connection, target)
     print_json(result)
 
-def update_graph(operation, *args, **kwargs):
-    root, store = use_project()
-    with db.open_db(store) as connection:
-        result = operation(connection, *args, **kwargs)
-        reports = render_reports(connection)
-        connection.commit()
-        write_reports(root, reports)
-    return result
-
+def update_project_config(operation, *args, **kwargs):
+    return operation(db.project_root(), *args, **kwargs)
 
 @rule_app.command("add")
 @cli_errors
 def rule_add(text: str, scope: str = typer.Option("global", "--scope")):
     """Add a global or directory-scoped rule."""
-    rule_id = update_graph(db.add_rule, text, scope)
-    console.print(f"Added {rule_id}", markup=False)
-
+    rule = update_project_config(project_config.add_rule, text, scope)
+    console.print(f"Added {rule['id']}", markup=False)
 
 @rule_app.command("list")
 @cli_errors
 def rule_list(include_retired: bool = typer.Option(False, "--all", help="Include retired rules.")):
     """Show rule IDs, scopes, and current revisions."""
-    _, store = use_project()
+    root, store = use_project()
+    sync(root)
     with db.open_db(store) as connection:
         print_json(management.list_rules(connection, include_retired=include_retired))
-
 
 @rule_app.command("edit")
 @cli_errors
@@ -191,34 +164,38 @@ def rule_edit(
     text: str | None = typer.Argument(None, help="Replacement text. Omit to change only the scope."),
     scope: str | None = typer.Option(None, "--scope", help="New global or project-relative directory scope."),
 ):
-    """Revise a rule added to the graph and retain the prior revision."""
-    print_json(update_graph(management.edit_rule, rule_id, text=text, scope=scope))
-
+    """Revise a project rule in .soul/config.json and retain the prior revision."""
+    update_project_config(project_config.edit_rule, rule_id, text=text, scope=scope)
+    _, store = use_project()
+    with db.open_db(store) as connection:
+        print_json(management.get_rule(connection, rule_id))
 
 @rule_app.command("history")
 @cli_errors
 def rule_history(rule_id: str):
     """Show the current rule and its previous revisions."""
-    _, store = use_project()
+    root, store = use_project()
+    sync(root)
     with db.open_db(store) as connection:
         print_json(management.rule_history(connection, rule_id))
-
 
 @rule_app.command("retire")
 @cli_errors
 def rule_retire(rule_id: str):
-    """Remove a graph-owned rule from future task context."""
-    print_json(update_graph(management.retire_rule, rule_id))
-
+    """Retire a project rule from future task context."""
+    update_project_config(project_config.retire_rule, rule_id)
+    _, store = use_project()
+    with db.open_db(store) as connection:
+        print_json(management.get_rule(connection, rule_id))
 
 @persona_app.command("list")
 @cli_errors
 def persona_list():
     """Show the available personas and their configuration."""
-    _, store = use_project()
+    root, store = use_project()
+    sync(root)
     with db.open_db(store) as connection:
         print_json(db.personas(connection))
-
 
 @persona_app.command("add")
 @cli_errors
@@ -229,8 +206,10 @@ def persona_add(
     rule_ids: list[str] = typer.Option([], "--rule", help="Additional rule ID. Repeat for multiple rules."),
 ):
     """Create a persona that can receive new subtasks."""
-    print_json(update_graph(management.add_persona, role, lens, allowed_tools=tools, rule_ids=rule_ids))
-
+    update_project_config(project_config.add_persona, role, lens, tools, rule_ids)
+    _, store = use_project()
+    with db.open_db(store) as connection:
+        print_json(next(item for item in db.personas(connection) if item["role"].casefold() == role.casefold()))
 
 @persona_app.command("edit")
 @cli_errors
@@ -245,9 +224,12 @@ def persona_edit(
     """Update a persona for future dispatches."""
     if (clear_tools and tools) or (clear_rules and rule_ids):
         raise typer.BadParameter("Use a replacement list or its matching clear option.")
-    print_json(update_graph(management.edit_persona, role, lens=lens,
-                            allowed_tools=[] if clear_tools else tools or None,
-                            rule_ids=[] if clear_rules else rule_ids or None))
+    update_project_config(project_config.edit_persona, role, lens=lens,
+                          allowed_tools=[] if clear_tools else tools or None,
+                          rule_ids=[] if clear_rules else rule_ids or None)
+    _, store = use_project()
+    with db.open_db(store) as connection:
+        print_json(next(item for item in db.personas(connection) if item["role"].casefold() == role.casefold()))
 
 
 @app.command()

@@ -17,7 +17,8 @@ INDEXES = {
     "Project": "id", "TechStack": "name", "SoulRule": "id",
     "Directory": "path", "Persona": "role", "Skill": "id", "Step": "id",
     "SubTask": "id", "Finding": "target_path", "FailedAttempt": "action_sig",
-    "Decision": "id", "Source": "id", "File": "path", "Symbol": "name", "RuleRevision": "rule_id",
+    "Decision": "id", "Source": "id", "Document": "path", "DocSection": "id",
+    "File": "path", "Symbol": "name", "RuleRevision": "rule_id",
 }
 
 class SoulError(ValueError):
@@ -76,7 +77,7 @@ def seed(db, root: Path, stack: list[str]):
     for role, (lens, tools) in PERSONAS.items():
         rows(db, """
             MERGE (p:Persona {role:$role})
-            ON CREATE SET p.lens=$lens, p.allowed_tools=$tools, p.revision=1
+            ON CREATE SET p.lens=$lens, p.allowed_tools=$tools, p.revision=1, p.active=true
             WITH p MATCH (r:SoulRule {pinned:true})
             MERGE (p)-[:INHERITS]->(r)
         """, role=role, lens=lens, tools=tools)
@@ -276,16 +277,18 @@ def findings(db, paths):
 def stamp():
     return datetime.now(timezone.utc).isoformat(timespec="microseconds")
 
-def personas(db, role=None):
+def personas(db, role=None, *, include_inactive=False):
     return rows(db, """
         MATCH (p:Persona)
-        WHERE $role IS NULL OR toLower(p.role)=toLower($role)
+        WHERE ($role IS NULL OR toLower(p.role)=toLower($role))
+          AND ($all OR coalesce(p.active,true))
         OPTIONAL MATCH (p)-[:REQUIRES_RULE]->(r:SoulRule)
         WITH p, r ORDER BY r.id
         RETURN p.role AS role, p.lens AS lens, p.allowed_tools AS allowed_tools,
-               coalesce(p.revision,1) AS revision, collect(r.id) AS rule_ids
+               coalesce(p.revision,1) AS revision, collect(r.id) AS rule_ids,
+               coalesce(p.active,true) AS active
         ORDER BY role
-    """, role=" ".join(role.split()) if role is not None else None)
+    """, role=" ".join(role.split()) if role is not None else None, all=include_inactive)
 
 
 def dispatch(db, role, goal, target_path):

@@ -1,7 +1,6 @@
 ﻿"""Snapshot reporting and an offline interactive D3 graph."""
 
 from collections import Counter
-from importlib.resources import files
 import json
 import os
 from pathlib import Path
@@ -9,6 +8,7 @@ from tempfile import NamedTemporaryFile
 
 from .db import graph_snapshot, governing_rules
 from .retrieval import anchors, matching_skills, raw_markdown, task_context, tokens
+from .resources import asset_root
 
 REPORT_INTENT = "implement feature and verify test"
 
@@ -73,7 +73,7 @@ def render_html(snapshot):
     nodes = [dict(node, data={key: value for key, value in node["data"].items() if key != "raw"})
              for node in nodes]
     payload = json.dumps({"nodes": nodes, "links": edges}, ensure_ascii=True).replace("<", "\\u003c")
-    assets = files("soul").joinpath("assets")
+    assets = asset_root()
     template = assets.joinpath("viewer.html").read_text(encoding="utf-8")
     library = assets.joinpath("d3.LICENSE").read_text(encoding="utf-8")
     library = "/*\n" + library + "\n*/\n" + assets.joinpath("d3.min.js").read_text(encoding="utf-8")

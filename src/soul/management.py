@@ -2,7 +2,6 @@
 
 from .db import SoulError, attach_rule, normalize_path, personas, required, rows, stamp
 
-
 def list_rules(db, include_retired=False, rule_id=None):
     return rows(db, """
         MATCH (r:SoulRule)
@@ -13,13 +12,11 @@ def list_rules(db, include_retired=False, rule_id=None):
         ORDER BY active DESC, pinned DESC, scope, id
     """, id=rule_id, all=include_retired)
 
-
 def get_rule(db, rule_id):
     result = list_rules(db, include_retired=True, rule_id=rule_id)
     if not result:
         raise SoulError(f"Unknown rule {rule_id!r}. List rules to see available IDs.")
     return dict(result[0])
-
 
 def rule_history(db, rule_id):
     return {"current": get_rule(db, rule_id), "previous": rows(db, """
@@ -29,7 +26,6 @@ def rule_history(db, rule_id):
         ORDER BY revision DESC
     """, id=rule_id)}
 
-
 def editable_rule(db, rule_id):
     current = get_rule(db, rule_id)
     if current["pinned"]:
@@ -37,7 +33,6 @@ def editable_rule(db, rule_id):
     if current["source"] or current["category"] != "custom":
         raise SoulError(f"Rule {rule_id!r} comes from {current['source']}. Edit its source and recompile it.")
     return current
-
 
 def edit_rule(db, rule_id, *, text=None, scope=None):
     if text is None and scope is None:
@@ -65,7 +60,6 @@ def edit_rule(db, rule_id, *, text=None, scope=None):
         attach_rule(db, rule_id, scope)
     return get_rule(db, rule_id)
 
-
 def retire_rule(db, rule_id):
     current = editable_rule(db, rule_id)
     if current["active"]:
@@ -74,6 +68,14 @@ def retire_rule(db, rule_id):
         """, id=rule_id, now=stamp())
     return get_rule(db, rule_id)
 
+def activate_rule(db, rule_id):
+    current = editable_rule(db, rule_id)
+    if not current["active"]:
+        rows(db, """
+            MATCH (r:SoulRule {id:$id}) SET r.active=true, r.retired_at=null
+        """, id=rule_id)
+        attach_rule(db, rule_id, current["scope"])
+    return get_rule(db, rule_id)
 
 def persona_rule_ids(db, rule_ids):
     ids = sorted({required(rule_id, "Rule ID") for rule_id in rule_ids})
@@ -86,10 +88,8 @@ def persona_rule_ids(db, rule_ids):
         raise SoulError(f"Unknown or retired rule IDs: {', '.join(sorted(missing))}.")
     return ids
 
-
 def persona_tools(tools):
     return list(dict.fromkeys(required(tool, "Tool name") for tool in tools))
-
 
 def replace_persona_rules(db, role, rule_ids):
     rows(db, "MATCH (:Persona {role:$role})-[link:REQUIRES_RULE]->() DELETE link", role=role)
@@ -99,21 +99,19 @@ def replace_persona_rules(db, role, rule_ids):
         MERGE (p)-[:REQUIRES_RULE]->(r)
     """, role=role, ids=rule_ids)
 
-
 def add_persona(db, role, lens, allowed_tools=(), rule_ids=()):
     role = required(" ".join(role.split()), "Persona role")
     if personas(db, role):
         raise SoulError(f"Persona {role!r} already exists. Edit it instead.")
     ids = persona_rule_ids(db, rule_ids)
     rows(db, """
-        CREATE (p:Persona {role:$role, lens:$lens, allowed_tools:$tools, revision:1})
+        CREATE (p:Persona {role:$role, lens:$lens, allowed_tools:$tools, revision:1, active:true})
         WITH p MATCH (:Project)-[:GOVERNED_BY]->(r:SoulRule)
         WHERE coalesce(r.active,true)
         MERGE (p)-[:INHERITS]->(r)
     """, role=role, lens=required(lens, "Persona lens"), tools=persona_tools(allowed_tools))
     replace_persona_rules(db, role, ids)
     return dict(personas(db, role)[0])
-
 
 def edit_persona(db, role, *, lens=None, allowed_tools=None, rule_ids=None):
     matches = personas(db, required(role, "Persona role"))
