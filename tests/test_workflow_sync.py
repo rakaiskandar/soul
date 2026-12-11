@@ -165,6 +165,11 @@ class WorkflowSyncTests(unittest.TestCase):
         viewer.unlink()
         self.assertTrue(complete_task(self.root, task)["reports_refreshed"])
         self.assertTrue(viewer.is_file())
+        logo = self.root / ".soul/soul-ghost.png"
+        self.assertTrue(logo.is_file())
+        logo.unlink()
+        self.assertTrue(complete_task(self.root, task)["reports_refreshed"])
+        self.assertTrue(logo.is_file())
         with open_db(self.store) as connection:
             self.assertEqual(rows(connection, "MATCH (s:SubTask {id:$id}) RETURN s.completed_at AS stamp", id=task)[0]["stamp"], completed_at)
 

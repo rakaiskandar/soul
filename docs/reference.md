@@ -162,6 +162,6 @@ Intent is required when providing a report target or role. Query choices are not
 | [`.soul/config.json`](../.soul/config.json) | Editable project personas and custom rules, including retained revision history |
 | `docs/**/*.md` | Project requirements, architecture notes, and other Markdown indexed by heading for targeted retrieval |
 | [`.soul/SOUL_REPORT.md`](../.soul/SOUL_REPORT.md) | Current graph overview with rules, personas, skills, recent work, and optional query metrics |
-| [`.soul/soul.html`](../.soul/soul.html) | Standalone D3 graph viewer (search, click nodes, inspect edges) |
+| [`.soul/soul.html`](../.soul/soul.html) | Offline D3 graph viewer (search, click nodes, inspect edges); keep `soul-ghost.png` beside it |
 
 *Note: `.soul/graph.rl` stores compiled policy/skill text alongside agent-submitted findings, error signatures, and decisions. Review recorded blackboard entries before sharing a `.rl` file publicly.*

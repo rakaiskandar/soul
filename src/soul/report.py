@@ -1,6 +1,7 @@
 """Snapshot reporting and an offline interactive D3 graph."""
 
 from collections import Counter
+from base64 import b64encode
 import json
 import os
 from pathlib import Path
@@ -16,7 +17,8 @@ def write_atomic(path, text):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     mode = path.stat().st_mode if path.exists() else None
-    with NamedTemporaryFile(dir=path.parent, delete=False, mode="w", encoding="utf-8", newline="\n") as handle:
+    options = {"mode": "wb"} if isinstance(text, bytes) else {"mode": "w", "encoding": "utf-8", "newline": "\n"}
+    with NamedTemporaryFile(dir=path.parent, delete=False, **options) as handle:
         temporary = Path(handle.name)
         try:
             handle.write(text)
@@ -139,11 +141,15 @@ def render_html(snapshot):
     payload = json.dumps({"nodes": nodes, "links": edges}, ensure_ascii=True).replace("<", "\\u003c")
     assets = asset_root()
     template = assets.joinpath("viewer.html").read_text(encoding="utf-8")
+    font_license = assets.joinpath("PlusJakartaSans.LICENSE").read_text(encoding="utf-8")
+    template = template.replace("/* FONT_LICENSE */", "/*\n" + font_license + "\n*/", 1)
+    template = template.replace("/* FONT_DATA */", b64encode(assets.joinpath("PlusJakartaSans.ttf").read_bytes()).decode("ascii"), 1)
     library = assets.joinpath("d3.LICENSE").read_text(encoding="utf-8")
     library = "/*\n" + library + "\n*/\n" + assets.joinpath("d3.min.js").read_text(encoding="utf-8")
     return template.replace("/* D3_LIBRARY */", library, 1).replace("/* GRAPH_DATA */", payload, 1)
 
 def write_reports(root, reports):
     markdown, html = reports
+    write_atomic(root / ".soul" / "soul-ghost.png", asset_root().joinpath("soul-ghost.png").read_bytes())
     write_atomic(root / ".soul" / "SOUL_REPORT.md", markdown)
     write_atomic(root / ".soul" / "soul.html", html)

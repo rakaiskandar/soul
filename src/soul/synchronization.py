@@ -73,12 +73,13 @@ def complete_task(root: Path, subtask_id: str):
     root = Path(root).resolve()
     report = Path(".soul/SOUL_REPORT.md")
     viewer = Path(".soul/soul.html")
+    logo = Path(".soul/soul-ghost.png")
     with db.open_db(root / db.DB_PATH) as connection:
         task = db.require_subtask(db.rows(connection, """
             MATCH (s:SubTask {id:$id}) RETURN s.status AS status
         """, id=subtask_id), subtask_id)
         refreshed = task["status"] != "completed" or not all(
-            (root / path).is_file() for path in (report, viewer))
+            (root / path).is_file() for path in (report, viewer, logo))
         if refreshed:
             sync_project(connection, root)
             db.rows(connection, """

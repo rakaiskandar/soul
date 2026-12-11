@@ -1,6 +1,8 @@
 """Graph reports describe live state; task metrics require an explicit query."""
 
 from pathlib import Path
+from base64 import b64decode
+import re
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
@@ -9,12 +11,28 @@ from typer.testing import CliRunner
 
 from soul.cli import app
 from soul.db import DB_PATH, SoulError, add_rule, dispatch, open_db, record_decision, record_finding, rows, save_skill
-from soul.report import metrics, render_reports
+from soul.report import metrics, render_html, render_reports, write_reports
+from soul.resources import asset_root
 from soul.retrieval import task_context, tokens
 from soul.synchronization import sync_root
 
 
 class ReportTests(unittest.TestCase):
+    def test_viewer_uses_local_logo_and_embedded_font(self):
+        html = render_html(([], []))
+        font = re.search(r'data:font/ttf;base64,([A-Za-z0-9+/=]+)', html)
+        self.assertIsNotNone(font)
+        self.assertEqual(b64decode(font[1])[:4], b'\x00\x01\x00\x00')
+        self.assertIn('src="soul-ghost.png"', html)
+        self.assertNotIn('data:image/', html)
+        write_reports(self.root, ("Report", html))
+        self.assertEqual((self.root / '.soul/soul-ghost.png').read_bytes(),
+                         asset_root().joinpath('soul-ghost.png').read_bytes())
+        self.assertIn('Plus Jakarta Sans', html)
+        self.assertIn('SIL OPEN FONT LICENSE', html)
+        for placeholder in ('/* FONT_DATA */', '/* FONT_LICENSE */', '/* SOUL_LOGO */'):
+            self.assertNotIn(placeholder, html)
+
     def setUp(self):
         self.directory = TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
