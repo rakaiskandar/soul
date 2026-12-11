@@ -86,6 +86,7 @@ Run `soul` commands from your project directory, or use `uv run soul` from this 
 | --- | --- |
 | Refresh the graph, report, and viewer | `soul init .` |
 | Retrieve task context | `soul query "fix checkout" --target src/checkout.py --budget 1000` |
+| Brainstorm and plan a feature | Ask your agent: “Use Soul to brainstorm options and plan [feature] for this project.” Or run `soul query "brainstorm and plan [feature]" --target src/checkout.py` |
 | Inspect graph counts | `soul stats` |
 | Inspect a file's rules and findings | `soul explain src/checkout.py` |
 | List personas or rules | `soul persona list` / `soul rule list` |

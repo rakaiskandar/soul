@@ -1,11 +1,11 @@
 # Soul graph report
 
-- Generated: 2026-12-11T17:56:53.380294+00:00
+- Generated: 2026-12-11T18:18:07.066598+00:00
 - Project: soul
 - Store: `.soul/graph.rl`
-- Nodes: 453
-- Relationships: 548
-- Compiled Markdown: 11,191 tokens
+- Nodes: 454
+- Relationships: 549
+- Compiled Markdown: 11,242 tokens
 - Pinned anchors: 137 tokens
 
 This overview reflects the current graph. No task query is selected by default.
@@ -45,7 +45,7 @@ Counts use cl100k_base for compiled Markdown and pinned anchors.
 ## Recorded work
 
 - Tracked tasks: 7
-- Findings: 7
+- Findings: 8
 - Decisions: 0
 - Failure signatures: 4
 
@@ -63,11 +63,11 @@ Counts use cl100k_base for compiled Markdown and pinned anchors.
 
 ### Recent findings
 
+- Added a CLI-guide row showing how to invoke the built-in feature-discovery brainstorm/planning procedure through an agent request or `soul query`, bringing README to 859 words. Source procedure keywords and steps were inspected to ground the example. No tests/code executed; focused README content check passed.
 - Simplified README from 2001 to 825 words (~59% reduction). Preserved required H2 section order: Use case, How it uses Relate, Setup and run, Where the data lives. Retained logo/badges, explicit persistent single-file mode/rationale, relationship example, AI disclosure, global/per-project setup, compact CLI guide and storage paths. Added direct clone/cd/uv sync/init/stats/query quickstart using actual src/soul/report.py. Removed repeated capability table, detailed relationship walkthrough, workflow diagram plus duplicated MCP step list, exhaustive CLI rows [excerpt]
 - README already contained installation/query examples but no consolidated CLI guide; detailed CLI examples exist in docs/reference.md. Added ### CLI guide under Setup and run (line 116), with init/query/stats/explain/path/persona list/rule list/rule add/hook install/complete commands, target-path guidance, MCP subtask ID requirement, verification/evidence reminder, help discovery and python -m soul / uv run soul alternatives. Linked existing CLI and management reference. Verification via Typer CliRunner: --help succeeded for 11 command paths; README fences balanced and all linked docs anchors resolved [excerpt]
 - Removed logo base64 embedding per user preference. Viewer references soul-ghost.png relative to HTML. write_reports atomically copies bundled PNG beside viewer; write_atomic supports bytes. Completion repairs missing logo as well as missing report/viewer. Font remains embedded. Updated docs with companion image requirement. Verification: 9 report tests and 10 workflow sync tests pass, including exact copied image bytes and missing-logo repair. Rebuild generated viewer with local CLI because MCP may have earlier report implementation loaded.
 - Refined viewer with existing Soul ghost PNG, sky/royal blue and navy theme, Plus Jakarta Sans variable font (Google Fonts SIL OFL bundled), labeled search/filter controls, node and relationship metrics, map header, inspector cards, mobile stacking and compact force layout. report.render_html embeds logo/font/licenses for standalone offline HTML. Regression verification: report suite 9 passed, readiness 14 passed, workflow sync 10 passed. Headless Edge/CDP: font loaded, logo naturalWidth 1254, two metrics, 58 memory nodes and 446 full graph nodes [excerpt]
-- Reviewed .soul/soul.html on 2026-12-12. Re-rendering its embedded snapshot with current soul.report.render_html produced exactly identical HTML: template and bundled D3 are synchronized. Initial artifact 473871 bytes, bundled D3 279706 bytes, JSON 178461 chars. No duplicate node IDs, dangling links, inactive records or missing File/Document/Directory paths. Embedded README install example was older (--platform codex versus current <your_coding_agents>), showing data snapshot lag. All eight tests passed via .venv/Scripts/python.exe [excerpt]
 
 ### Recent decisions
 
@@ -82,7 +82,7 @@ None recorded.
 | Document | 11 |
 | FailedAttempt | 4 |
 | File | 37 |
-| Finding | 7 |
+| Finding | 8 |
 | Persona | 5 |
 | Project | 1 |
 | Skill | 7 |
@@ -105,6 +105,6 @@ None recorded.
 | HAS_SECTION | 58 |
 | HAS_STEP | 19 |
 | INHERITS | 20 |
-| PRODUCED | 7 |
+| PRODUCED | 8 |
 | USES_PERSONA | 7 |
 | USES_TECH | 10 |
