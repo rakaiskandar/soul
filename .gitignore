@@ -11,4 +11,3 @@ wheels/
 .soul/*.lock
 .soul/hook.log
 .uv-cache/
-.soul

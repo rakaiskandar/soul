@@ -4,21 +4,21 @@
 
 # Soul
 
-**Consistent project personas, relevant skills, and less repeated instruction context for your coding agents.**
+Project rules, personas, skills, and shared findings for your coding agents.
 
 [![Built for Relate by Neo4j Hackathon](https://img.shields.io/badge/Built_for-Relate_by_Neo4j_Hackathon-018BFF?style=flat-square)](https://relate.devpost.com/)
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB?style=flat-square&logo=python&logoColor=white)](https://www.python.org/)
 
 </div>
 
-Soul gives coding agents consistent project personas and relevant skills while reducing repeated instruction context. It compiles repository instructions, skills, and documentation into a local [Relate](https://neo4j.com/developer/relatedb/) graph, then returns the relevant context and shared findings through MCP or the CLI. Runs locally with no database server to manage.
+Soul compiles repository instructions, skills, and documentation into a local [Relate](https://neo4j.com/developer/relatedb/) graph. Coding agents retrieve the rules, procedures, and prior findings they need through MCP or the CLI. Soul runs locally without a database server.
 
 ## Use case
 
-Coding agents carry large instruction manuals between tasks and repeat file reads across workers. Soul retrieves the relevant rules, skill steps, requirements, and prior findings so agents can reuse a consistent project profile with less upfront context.
+Coding agents often reread the same instructions and source files across tasks and workers. Soul lets them retrieve relevant guidance and reuse findings from earlier work.
 
-- Retrieve ordered procedures from task-relevant skills instead of loading whole manuals upfront.
-- Reuse recorded findings to help avoid repeating repository exploration.
+- Retrieve ordered skill procedures for the current task.
+- Reuse recorded findings to avoid repeating repository exploration.
 - Keep returned task context within a configurable token budget while retaining all applicable rules.
 
 | Capability | What your agent receives |
@@ -29,17 +29,40 @@ Coding agents carry large instruction manuals between tasks and repeat file read
 | Project documents | Short excerpts from PRDs and architecture notes under `docs/`. |
 | Shared memory | Prior findings, decisions, and repeated-failure warnings for later work. |
 
-Soul stores this context in `.soul/graph.rl`. Your coding agent plans the work, launches workers, runs tools, verifies changes, and handles releases. Persona profiles keep the supplied guidance consistent across connected agents; following that guidance depends on the host and model.
+Soul stores this context in `.soul/graph.rl`. Your coding agent plans the work, launches workers, runs tools, verifies changes, and handles releases. Personas supply the same role guidance to connected agents; how agents follow it depends on the host and model.
 
-A token budget limits each returned task context. If the applicable rules exceed that budget, Soul asks for a larger budget rather than dropping rules. Total session-token savings depend on the task, agent host, and subsequent work; they require paired agent runs to measure.
+A token budget limits each context response. If the applicable rules exceed it, Soul asks for a larger budget. Measuring total session-token savings requires paired agent runs because usage also depends on the task, agent host, and subsequent work.
 
 ## How it uses Relate
 
 - **Mode:** Single file, persisted at `.soul/graph.rl`.
-- **Why this mode:** Each project has a portable local graph that CLI and MCP clients can share without a database server. Soul locks the store, opens a transaction, and closes the connection after each operation.
-- **What the graph models:** Directory-to-rule relationships resolve scoped instructions. Personas reference rules and subtasks snapshot their guidance. Skills link to ordered steps and supporting rules. Documents link to requirement sections. Subtasks link to findings, decisions, and failed attempts so later work can reuse evidence.
+- **Why this mode:** CLI and MCP clients share one local graph per project. Soul locks the store, opens a transaction, and closes the connection after each operation.
+- **What the graph models:** Directories link to scoped rules. Personas reference rules, and subtasks snapshot their guidance. Skills link to ordered steps and supporting rules. Documents link to requirement sections. Subtasks link to findings, decisions, and failed attempts so later work can reuse evidence.
 
 [Graph design and architecture decisions](docs/adr/README.md)
+
+### Relationship walkthrough
+
+For a task targeting `src/soul/report.py` in this checkout:
+
+1. `Directory` nodes connect through `CONTAINS` to the file. Soul resolves its directory scopes and retrieves active rules through `GOVERNED_BY`, including the project's global `minimal-diffs` rule.
+2. Earlier subtasks connect to findings through `PRODUCED`. Each finding stores a `target_path`; Soul uses that path to retrieve evidence for the file or its containing directories.
+3. The task context combines the applicable rules with relevant prior findings and selected procedures within the token budget. An agent changing the report can reuse earlier report checks and decisions about its behavior.
+
+After initializing this checkout, inspect the file's graph connections and retrieve context:
+
+```sh
+soul explain src/soul/report.py
+soul query "shorten report references" --target src/soul/report.py --budget 1000
+```
+
+`explain` shows the file's neighbors, governing rules, and recorded findings. Prior findings appear when they have been recorded in that project's graph; a fresh graph has no work history.
+
+## Tools and AI use
+
+Soul uses Python and embedded Relate with Cypher for graph storage and queries. FastMCP exposes the MCP tools; Typer and Rich provide the CLI; tiktoken counts context tokens. PyYAML and tomlkit handle configuration, filelock coordinates access to the store, and D3 renders the offline graph viewer. Development and packaging use uv and Hatchling, with Python's standard-library unittest runner for tests.
+
+OpenAI Codex assisted with implementation, debugging, tests, and documentation. The project author directs the work and reviews the changes. Soul's graph compilation and context retrieval run locally without an LLM API key. When used through a coding agent, that agent manages its own model access and credentials.
 
 ## Setup and run
 
@@ -47,7 +70,7 @@ A token budget limits each returned task context. If the applicable rules exceed
 
 Requires Python 3.11+ and [uv](https://docs.astral.sh/uv/). Check an installed package with `soul --version` or `python -m soul --version`.
 
-First, install the Soul package from a checkout you can access:
+Install Soul from a checkout you can access:
 
 ```sh
 git clone https://github.com/rakaiskandar/soul.git
@@ -62,33 +85,31 @@ soul install --project --platform codex
 soul init .
 ```
 
-`install` registers the MCP server and a Soul skill or command, and adds a thin `AGENTS.md` bootstrap. `auto` detects `.agents`, `.claude`, `.gemini`, `.cursor`, or `.codex`; if none exists, it uses `.agents`. Select your agent explicitly with `--platform codex`, for example. The generic `.agents/mcp.json` is a template; agents do not all load it automatically.
+`install` registers the MCP server, installs a Soul skill or command, and adds startup instructions to `AGENTS.md`. Use `--platform` to select your agent. The `auto` option detects `.agents`, `.claude`, `.gemini`, `.cursor`, or `.codex`; if none exists, it uses `.agents`. The generic `.agents/mcp.json` is a template; support for loading it varies by agent.
 
-Restart your coding agent to load the MCP configuration and skill. In Codex, type `$soul` or select Soul through `/skills`. In Claude Code, Gemini CLI, and Cursor, use `/soul`. These entries come from installed skill or command files; registering an MCP prompt alone does not create the same command in every agent. See [platform paths and troubleshooting](docs/reference.md#platform-installation).
+Restart your coding agent to load the MCP configuration and skill. In Codex, type `$soul` or select Soul through `/skills`. In Claude Code, Gemini CLI, and Cursor, use `/soul`. The installer creates these entries through each agent's skill or command files. MCP prompt registration alone is insufficient. See [platform paths and troubleshooting](docs/reference.md#platform-installation).
 
 ### Install for all your projects
 
-The package installed by `uv tool install` is available on your user's PATH. Register its agent integration globally as a separate step:
+`uv tool install` adds Soul to your user's PATH. To register its agent integration globally, run:
 
 ```sh
-soul install --global --platform codex
+soul install --global --platform <your_coding_agents>
 ```
-
-Replace `codex` with `claude`, `gemini`, or `cursor`, or use `--platform all`. `--user` remains an alias for `--global`. This installs into your home directory; Codex's MCP config honors `CODEX_HOME` when set, and its skill goes in `~/.agents/skills/soul/SKILL.md`.
 
 Start your coding agent from the project directory. Soul selects that project's `.soul/graph.rl` and initializes it on the first context request. Global installation shares the integration across projects; each project keeps its own rules and findings. If your agent starts MCP outside the project, use a project installation to bind the graph explicitly.
 
-To upgrade an existing installation from this checkout, run `uv tool install --force .`, then rerun `soul install --global --platform codex` and restart Codex. Older `.codex/prompts/soul.md` files are retained; new installs use a discoverable skill.
+To upgrade an existing installation from this checkout, run `uv tool install --force .`, then rerun `soul install --global --platform <your_coding_agents>` and restart.
 
 ### Reach a first result
 
-After initialization, retrieve a first result from the terminal:
+After initialization, query the graph from the terminal:
 
 ```sh
 soul query "fix checkout address validation" --target src/checkout.py --budget 800
 ```
 
-This prints applicable rules, selected procedure steps, and relevant documents or findings within the 800-token budget. Replace the intent and target with your own task.
+Replace the example task and target path with your own. The command prints applicable rules, selected procedure steps, and relevant documents or findings within the 800-token budget.
 
 Select a persona for solo work with `soul query "review checkout" --target src/checkout.py --role Reviewer --budget 1000`. Soul includes its full lens, tool guidance, revision, and additional rules; no worker or subtask is created by this query.
 
@@ -104,7 +125,7 @@ flowchart TD
     Complete --> Result["Report the result to the user"]
 ```
 
-In your coding agent, follow this workflow:
+In your coding agent:
 
 1. Call `get_task_context` with the task, a project-relative target path when known, and a token budget such as 1,000. Include `role` when a persona is requested or clearly appropriate; this works for solo tasks too.
 2. Follow the returned rules and procedure. Read source files as needed and reuse prior findings.
@@ -113,19 +134,21 @@ In your coding agent, follow this workflow:
 5. Run the project's verification commands and record the outcomes.
 6. Call `complete_task(subtask_id)` after final evidence is recorded. It marks the tracked task complete and refreshes the report and viewer once. In the terminal, use `soul complete SUBTASK_ID`.
 
-The first MCP request synchronizes the project automatically. Later context requests and dispatches check local inputs for changes, including code, instructions, skills and references, project docs, manifests, and `.soul/config.json`; changed inputs are synchronized before retrieval. Unchanged inputs skip recompilation, and CLI queries also synchronize before retrieval. Findings, decisions, and failures are saved immediately without regenerating snapshots. Task completion refreshes the report and viewer; `soul init .` remains available to force a full synchronization and snapshot refresh. Reloading changed Soul implementation code still requires restarting its MCP process.
+The first MCP request synchronizes the project. Later context requests and dispatches check code, instructions, skills and references, project docs, manifests, and `.soul/config.json` for changes. Soul synchronizes changed inputs before retrieval and skips recompilation when inputs are unchanged. CLI queries also synchronize before retrieval.
+
+Soul saves findings, decisions, and failures immediately. Task completion refreshes the report and viewer. Run `soul init .` to force a full synchronization and snapshot refresh. After changing Soul's own implementation, restart its MCP process to load the new code.
 
 ### Customize your project
 
 Edit personas and custom rules in `.soul/config.json`, or ask the agent to use Soul's management tools. Five starter personas are available: Orchestrator, Coder, Explorer, Tester, and Reviewer. Edit Markdown-derived rules in their source files. [Management reference](docs/reference.md#manage-personas-and-rules)
 
-Add skill packs to `.agents/skills/`, `.codex/skills/`, `.claude/skills/`, `.gemini/`, or `.cursor/`. Soul discovers their `SKILL.md` files and linked Markdown during synchronization. Built-in procedures cover implementation, bug fixing, impact review, verification, brainstorming, architecture decisions, and release readiness. Soul ranks skills by task intent and stack, then includes their steps in order until the budget is reached; it does not independently rank each step. [Skill retrieval](docs/reference.md#automatic-skill-retrieval)
+Add skill packs to `.agents/skills/`, `.codex/skills/`, `.claude/skills/`, `.gemini/`, or `.cursor/`. Soul discovers their `SKILL.md` files and linked Markdown during synchronization. Built-in procedures cover implementation, bug fixing, impact review, verification, brainstorming, architecture decisions, and release readiness. Soul ranks whole skills by task intent and stack, then includes their steps in order until the budget is reached. [Skill retrieval](docs/reference.md#automatic-skill-retrieval)
 
 Keep PRDs and design notes under `docs/`, such as `docs/prd/checkout.md`. Soul retrieves matching sections within the context budget. Record a finding against that document path so later related tasks can reuse it. [Document retrieval](docs/reference.md#retrieve-project-prds-and-docs)
 
 ## Where the data lives
 
-The persistent store in this repository is [`.soul/graph.rl`](.soul/graph.rl). In other projects, Soul uses the same path relative to that project root.
+Each project keeps its graph at [`.soul/graph.rl`](.soul/graph.rl), relative to the project root.
 
 Run `soul init .` in a project to create or refresh these local files:
 
@@ -136,11 +159,11 @@ Run `soul init .` in a project to create or refresh these local files:
 | `.soul/SOUL_REPORT.md` | Current graph inventory, personas, skills, recent tasks, and evidence. Query token metrics are optional. |
 | `.soul/soul.html` | Offline interactive graph viewer. |
 
-The graph contains compiled instructions and agent-recorded memory. Personas and custom rules are edited in JSON; skills and project documents stay in their source files. Review recorded findings, errors, and decisions before sharing the graph.
+The graph contains compiled instructions and recorded agent memory. Edit personas and custom rules in JSON, and edit skills and project documents in their source files. Review recorded findings, errors, and decisions before sharing the graph.
 
 Inspect the compiled graph from the terminal with `soul stats`, or open `.soul/soul.html` in a browser to explore it.
 
-The default report describes the current graph without selecting a sample task. To include context metrics for your own task, run `soul init . --intent "review checkout" --target src/checkout.py --role Reviewer --budget 1000`. Use the same options with `soul stats` for a terminal comparison.
+The default report describes the current graph. To include context metrics for your own task, run `soul init . --intent "review checkout" --target src/checkout.py --role Reviewer --budget 1000`. Use the same options with `soul stats` for a terminal comparison.
 
 ## Contribute to Soul
 
