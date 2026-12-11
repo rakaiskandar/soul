@@ -8,5 +8,6 @@ Soul's architecture and product choices are recorded in these decision records:
 - [ADR 003: Paired Codex benchmark](adr-003-paired-codex-benchmark.md) — controlled comparison design.
 - [ADR 004: Soul positioning](adr-004-soul-positioning.md) — fixed identity as a consistent persona model for coding agents.
 - [ADR 005: Project document retrieval](adr-005-project-document-retrieval.md) — index PRDs and other `docs/` Markdown for task context and shared findings.
+- [ADR 006: Source refresh and task completion](adr-006-source-refresh-and-completion.md) - synchronize changed inputs before retrieval and refresh snapshots at task completion.
 
 Projects using Soul can keep product requirements in `docs/` (for example, `docs/prd/checkout.md`). Soul indexes Markdown documents there and retrieves relevant sections with matching findings; see the [document retrieval design](adr-005-project-document-retrieval.md).

@@ -14,7 +14,7 @@
 | **Cursor** | `soul install --project --platform cursor` | `.cursor/skills/soul/SKILL.md` and `.cursor/commands/soul.md` (`/soul`) | `.cursor/mcp.json` |
 | **Codex** | `soul install --project --platform codex` | `.agents/skills/soul/SKILL.md` (`$soul`, listed in `/skills`) | `.codex/config.toml` |
 
-The installer records the absolute Soul MCP launcher. On Windows this normally points to `soul-mcp.exe` in the installation environment. Project installs bind the server to that project's graph. Codex sets the server working directory, and JSON configurations use the absolute graph path. Rerun `soul install` to update an older entry that uses the bare `soul-mcp` command, then reopen the project.
+The installer records the absolute Soul MCP launcher. On Windows this normally points to `soul-mcp.exe` in the installation environment. Project installs bind the server to that project's graph. Every project integration uses an absolute graph path; Codex also sets the server working directory. The launcher is selected from Soul's own Python environment, with a same-interpreter module fallback. Rerun `soul install` to update an older entry that uses the bare `soul-mcp` command, then reopen the project. Existing custom Soul skills and conflicting project bindings are preserved with an actionable error instead of being overwritten.
 
 ### Global installation
 
@@ -49,6 +49,7 @@ Use the graph when your agent needs consistent rules and shared state instead of
 | **Checking rules & prior findings on a symbol** | `soul explain app.py` |
 | **Adding a scoped rule** | `soul rule add "Retain backwards-compatible API fields." --scope service` |
 | **Keeping the graph synced on every commit** | `soul hook install` (runs a detached `post-commit` worker; logs to `.soul/hook.log`) |
+| **Completing a tracked task and refreshing snapshots** | `soul complete SUBTASK_ID`, using the ID returned by `dispatch_subtask` |
 
 ## Manage personas and rules
 
@@ -77,9 +78,15 @@ Persona edits affect new dispatches. Each dispatch records the persona revision,
 
 ### Automatic skill retrieval
 
-Soul scans skill documents and linked Markdown references in the supported agent folders. The MCP server performs this sync on its first request, so a coding agent can retrieve a procedure without a separate import command. The CLI `soul query` also synchronizes before querying. Task retrieval updates the graph without regenerating the report or HTML viewer. For an explicit rebuild and refreshed report/viewer, run `soul init .`. A running MCP process caches that initial sync; restart the agent after changing skills or project Markdown, or run `soul init .` before the next task.
+Soul scans skill documents and linked Markdown references in the supported agent folders. The first MCP request initializes the graph. Later context requests, dispatches, and rule/persona reads check local inputs and synchronize changed content before retrieving it. The check includes source code, Markdown, manifests, supported agent folders, and `.soul/config.json`. File metadata is checked locally and content hashes are cached; unchanged content skips recompilation without adding a model-facing notification. New, renamed, and deleted inputs are detected too. The CLI `soul query` also synchronizes before querying.
+
+Task retrieval and evidence writes do not regenerate the report or HTML viewer. Call `complete_task` after final verification and evidence to refresh those snapshots once, or use `soul init .` for an explicit rebuild. Input changes no longer require restarting a running MCP server; changes to Soul's own implementation still require a restart.
 
 The built-in `feature-discovery`, `architecture-decision`, and `release-readiness` procedures are selected only when relevant to the task. Repositories can add their own brainstorming, planning, test, deployment, or maintenance procedures as ordinary `SKILL.md` files in a supported folder.
+
+Project documents whose leading status is Deferred, Superseded, Deprecated, Rejected, or Archived are excluded from ordinary document matching. Supply their path explicitly to retrieve them; the response labels their status. Historical design notes therefore remain available without guiding unrelated current tasks.
+
+Soul ranks whole skills by task intent and project stack, then includes each selected skill's steps in order until the context budget is reached. It does not independently score individual steps for relevance; an omitted remainder is marked in the response when there is room.
 
 ### Retrieve project PRDs and docs
 
@@ -107,17 +114,45 @@ Read the [architecture decision records](adr/README.md), including the original 
 
 ## MCP interface
 
-If your coding agent launches MCP outside your project directory, pass `--db /absolute/path/to/.soul/graph.rl` in its MCP configuration.
+If your coding agent launches MCP outside your project directory, pass `--db /absolute/path/to/.soul/graph.rl` in its MCP configuration. The supported store layout is the project's `.soul/graph.rl`; other filenames are rejected to avoid synchronizing one store while reading another.
 
 | Entry | Behavior |
 | --- | --- |
 | **Resource `soul://anchors`** | Loads the four immutable starter `:SoulRule` invariants (137 tokens) |
 | **Prompt `soul(task="status")`** | Shows graph status or guides the client through routed execution (`/soul`) |
-| **`get_task_context(intent, target_path="", token_budget=1000)`** | Returns scoped rules, ordered procedures, and blackboard entries within `token_budget` |
-| **`dispatch_subtask(role, goal, target_path="")`** | Creates a `:SubTask` record and returns its ID, persona lens, allowed tools, rules, and findings. The host agent decides whether and how to launch a worker. |
+| **`get_task_context(intent, target_path="", token_budget=1000, role=None)`** | Returns scoped rules, ordered procedures, and evidence within `token_budget`. An optional role adds its complete persona guidance and required rules, including for solo tasks. |
+| **`dispatch_subtask(role, goal, target_path="", token_budget=1000)`** | Creates a `:SubTask` and returns its ID, complete persona guidance and rules, plus bounded findings and decisions within the serialized JSON budget. The host agent decides whether and how to launch a worker. |
 | **`record_finding(subtask_id, target_path, summary)`** | Saves evidence for future queries on the target path |
 | **`log_failed_attempt(subtask_id, action_sig, error_msg)`** | Atomically increments a shared failure signature count and returns a circuit-breaker warning on repeat attempts |
 | **`record_decision(subtask_id, rationale, alternatives)`** | Persists architectural decisions and rejected alternatives for audit |
+| **`complete_task(subtask_id)`** | Marks a tracked task complete, synchronizes project inputs, and refreshes the report and viewer once. Reports host-declared completion; it does not run or enforce verification. |
+
+### Task completion
+
+Record final evidence before calling `complete_task`, or run `soul complete SUBTASK_ID`. The response includes `status`, `reports_refreshed`, and project-relative paths to the report and viewer. Repeating completion does not regenerate existing snapshots; missing snapshots are repaired. A snapshot-write failure leaves completion retryable. Changes or evidence added after completion can be included with `soul init .`.
+
+Existing workers retain their original persona/rule snapshots. Source-change detection updates future context requests and dispatches; Soul does not push updates into running workers.
+
+### Evidence and token budgets
+
+Use `role="Reviewer"` in `get_task_context`, or `--role Reviewer` in `soul query`, to include the selected persona's lens, tool guidance, revision, and additional rules. Role selection is case-insensitive. Unknown or inactive roles fail explicitly. A context query does not create a subtask; call `dispatch_subtask` before using recording tools that require a subtask ID. Full persona guidance and applicable rules must fit the budget; otherwise increase it as requested.
+
+Task retrieval and subtask handoffs deduplicate evidence before applying response limits. Findings include exact paths, descendants of a requested directory, and ancestor directories; similarly named paths and sibling files are excluded from file-targeted requests. Exact-path evidence is ranked first, followed by other related evidence in recency order.
+
+Responses include up to three findings with summaries capped at 80 tokens and up to two decisions with rationale capped at 80 tokens and alternatives at 40 tokens, as space permits. Decisions inherit the target path of the subtask that recorded them. Full records remain in the graph. Task context also considers evidence attached to selected project documents.
+
+`dispatch_subtask` budgets the complete JSON text using `cl100k_base`, including its metadata and mandatory guidance. If the full persona lens, tool guidance, and applicable rules exceed the budget, it reports the required minimum without creating a subtask. Increase `token_budget` and retry; mandatory guidance is never truncated to fit. MCP transport wrappers, tool schemas, and the rest of the agent session are outside these payload budgets.
+
+`soul init .` generates an overview of the current graph: active rules and personas, all available skills, recent tracked tasks, findings and decisions, inventory counts, and corpus/anchor token counts. No task query or reduction percentage is selected by default. The HTML viewer represents the full graph snapshot rather than a matched-skill subset.
+
+To include task-specific context metrics, supply an explicit intent, target, role, and budget:
+
+```sh
+soul init . --intent "review checkout" --target src/checkout.py --role Reviewer --budget 1000
+soul stats --intent "review checkout" --target src/checkout.py --role Reviewer --budget 1000
+```
+
+Intent is required when providing a report target or role. Query choices are not saved as hidden defaults; the next plain `soul init .` returns to the graph overview. Task completion also generates a graph overview. Query metrics compare the compiled Markdown corpus with the requested bounded context payload; this is not measured session-token savings and excludes bootstrap instructions, tool overhead, repeated retrievals, and subsequent agent work.
 
 ## Local files
 
@@ -126,7 +161,7 @@ If your coding agent launches MCP outside your project directory, pass `--db /ab
 | [`.soul/graph.rl`](../.soul/graph.rl) | Embedded single-file Relate graph database |
 | [`.soul/config.json`](../.soul/config.json) | Editable project personas and custom rules, including retained revision history |
 | `docs/**/*.md` | Project requirements, architecture notes, and other Markdown indexed by heading for targeted retrieval |
-| [`.soul/SOUL_REPORT.md`](../.soul/SOUL_REPORT.md) | Generated Markdown report of rules, matched skills, inventory counts & token stats |
+| [`.soul/SOUL_REPORT.md`](../.soul/SOUL_REPORT.md) | Current graph overview with rules, personas, skills, recent work, and optional query metrics |
 | [`.soul/soul.html`](../.soul/soul.html) | Standalone D3 graph viewer (search, click nodes, inspect edges) |
 
 *Note: `.soul/graph.rl` stores compiled policy/skill text alongside agent-submitted findings, error signatures, and decisions. Review recorded blackboard entries before sharing a `.rl` file publicly.*

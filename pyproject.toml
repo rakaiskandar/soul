@@ -5,14 +5,14 @@ build-backend = "hatchling.build"
 [project]
 name = "soul"
 version = "0.1.0"
-description = "Portable graph memory, procedural skills, and subagent routing"
+description = "Project personas, task-routed skills, and shared graph memory for coding agents"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
     "fastmcp>=4.2.7,<5",
     "filelock>=3.16",
     "pyyaml>=6.0.4",
-    "relate-db>=1.5.0,<2",
+    "relate-db==1.5.0",
     "rich>=15.0.0",
     "tiktoken>=0.14.0",
     "tomlkit>=0.13",
@@ -23,11 +23,11 @@ dependencies = [
 soul = "soul.cli:app"
 soul-mcp = "soul.server:main"
 
-[dependency-groups]
-dev = ["fastapi>=0.115", "httpx>=0.28"]
-
 [tool.hatch.build.targets.wheel]
 packages = ["src/soul"]
 
 [tool.hatch.build.targets.wheel.force-include]
 "src/assets" = "soul/assets"
+
+[tool.hatch.build.targets.sdist]
+only-include = ["src", "tests", "docs", "README.md", "pyproject.toml", "uv.lock"]
