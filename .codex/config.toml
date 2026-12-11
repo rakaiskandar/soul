@@ -5,3 +5,15 @@ cwd = "D:\\Raka Iskandar\\Web Development\\Project Web\\soul"
 
 [mcp_servers.soul.tools.get_task_context]
 approval_mode = "approve"
+
+[mcp_servers.soul.tools.record_finding]
+approval_mode = "approve"
+
+[mcp_servers.soul.tools.dispatch_subtask]
+approval_mode = "approve"
+
+[mcp_servers.soul.tools.record_decision]
+approval_mode = "approve"
+
+[mcp_servers.soul.tools.log_failed_attempt]
+approval_mode = "approve"

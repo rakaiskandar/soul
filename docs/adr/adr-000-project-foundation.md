@@ -54,5 +54,4 @@ The two entry points use `open_db` to acquire an advisory file lock, open Relate
 - [Repository and skill compiler](../../src/soul/parser.py)
 - [Task context and token accounting](../../src/soul/retrieval.py)
 - [MCP resource, prompt, and tools](../../src/soul/server.py)
-- [Controlled Markdown versus graph benchmark](../../eval/run_benchmark.py)
 - [ADR 001: Stack-neutral starter rules and skills](adr-001-stack-neutral-defaults.md)

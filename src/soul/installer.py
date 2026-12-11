@@ -25,6 +25,13 @@ class Platform(str, Enum):
 VENDORS = tuple(platform.value for platform in Platform
                 if platform not in {Platform.auto, Platform.all})
 DESCRIPTION = "Load project rules, procedures, and shared findings from Soul."
+INVOCATIONS = {
+    "agents": "Use the soul skill in a compatible agent; .agents/mcp.json is a generic template.",
+    "claude": "Claude Code: /soul",
+    "gemini": "Gemini CLI: /soul",
+    "cursor": "Cursor: /soul",
+    "codex": "Codex: $soul (check /skills if it is missing)",
+}
 DEFAULT_SERVER = {"command": "soul-mcp", "args": ["--db", DB_PATH.as_posix()]}
 SLASH_PROMPT = """Use the Soul MCP server for this request.
 For status, inspect the soul://anchors resource or run soul stats.
@@ -59,7 +66,8 @@ Soul stores this repository's rules, procedures, and shared agent findings in
 - Log failed actions with `log_failed_attempt`. Change strategy when it trips the circuit breaker.
 - Run focused verification before completing the task.
 
-Use `/soul` for graph-guided work or `soul stats` for a quick graph summary.
+Use `$soul` in Codex or `/soul` in Claude Code, Gemini CLI, and Cursor.
+Run `soul stats` for a quick graph summary.
 <!-- soul:end -->
 """
 
@@ -115,7 +123,10 @@ def add_bootstrap(root):
     write_atomic(path, updated)
 
 def configure(root: Path, platform: Platform, *, user=False):
+    root = root.resolve()
     detected = [name for name in VENDORS if (root / f".{name}").is_dir()]
+    if user and os.environ.get("CODEX_HOME") and "codex" not in detected:
+        detected.append("codex")
     if platform == Platform.all:
         selected = VENDORS
     elif platform == Platform.auto:
@@ -124,14 +135,16 @@ def configure(root: Path, platform: Platform, *, user=False):
         selected = [platform.value]
 
     server = installed_server(DB_PATH if user else root.resolve() / DB_PATH)
+    skill = f"---\nname: soul\ndescription: {DESCRIPTION}\n---\n\n{SLASH_PROMPT}"
     changes = []
     for name in selected:
         directory = root / f".{name}"
         if name == "codex":
+            if user and os.environ.get("CODEX_HOME"):
+                directory = Path(os.environ["CODEX_HOME"]).expanduser().resolve()
             config_path = directory / "config.toml"
             changes.append((config_path, codex_config(config_path, cwd=None if user else root)))
-            changes.append((directory / "prompts/soul.md",
-                            f"---\ndescription: {DESCRIPTION}\n---\n\n{SLASH_PROMPT}"))
+            changes.append((root / ".agents/skills/soul/SKILL.md", skill))
             continue
         if name == "claude":
             config_path = root / (".claude.json" if user else ".mcp.json")
@@ -143,8 +156,7 @@ def configure(root: Path, platform: Platform, *, user=False):
         merge_server(config_path, config, "mcpServers", server, legacy=DEFAULT_SERVER)
         changes.append((config_path, json.dumps(config, indent=2, ensure_ascii=False) + "\n"))
         if name in {"agents", "claude"}:
-            changes.append((directory / "skills/soul/SKILL.md",
-                            f"---\nname: soul\ndescription: {DESCRIPTION}\n---\n\n{SLASH_PROMPT}"))
+            changes.append((directory / "skills/soul/SKILL.md", skill))
         elif name == "gemini":
             command = tomlkit.document()
             command["description"] = DESCRIPTION
@@ -152,6 +164,7 @@ def configure(root: Path, platform: Platform, *, user=False):
             changes.append((directory / "commands/soul.toml", tomlkit.dumps(command)))
         else:
             changes.append((directory / "commands/soul.md", SLASH_PROMPT))
+            changes.append((directory / "skills/soul/SKILL.md", skill))
     for path, text in changes:
         write_atomic(path, text)
     if not user:

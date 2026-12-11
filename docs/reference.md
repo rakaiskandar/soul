@@ -4,17 +4,38 @@
 
 ## Platform installation
 
-`soul install --project --platform auto` detects existing assistant folders in your repository (defaulting to `.agents/`) and registers both the `/soul` command and the `soul-mcp` stdio server. Pass `--platform <name>` for one assistant, `--platform all` for all five, or `--user` for global home-directory setup:
+`soul install --project --platform auto` detects existing assistant folders in your repository (defaulting to `.agents/`) and registers a Soul skill or command plus the `soul-mcp` stdio server. Pass `--platform <name>` for one assistant, `--platform all` for all five, or `--global` (alias `--user`) for home-directory setup:
 
-| Platform | Command | Native `/soul` entry | MCP configuration |
+| Platform | Project install | Skill or command entry | MCP configuration |
 | --- | --- | --- | --- |
-| **Agents (default)** | `soul install --project --platform agents` | `.agents/skills/soul/SKILL.md` | `.agents/mcp.json` |
+| **Agents (default)** | `soul install --project --platform agents` | `.agents/skills/soul/SKILL.md` (invocation depends on host) | `.agents/mcp.json` (generic template) |
 | **Claude Code** | `soul install --project --platform claude` | `.claude/skills/soul/SKILL.md` | `.mcp.json` or `~/.claude.json` |
 | **Gemini CLI** | `soul install --project --platform gemini` | `.gemini/commands/soul.toml` | `.gemini/settings.json` |
-| **Cursor** | `soul install --project --platform cursor` | `.cursor/commands/soul.md` | `.cursor/mcp.json` |
-| **Codex CLI** | `soul install --project --platform codex` | `.codex/prompts/soul.md` (`$soul`) | `.codex/config.toml` |
+| **Cursor** | `soul install --project --platform cursor` | `.cursor/skills/soul/SKILL.md` and `.cursor/commands/soul.md` (`/soul`) | `.cursor/mcp.json` |
+| **Codex** | `soul install --project --platform codex` | `.agents/skills/soul/SKILL.md` (`$soul`, listed in `/skills`) | `.codex/config.toml` |
 
 The installer records the absolute Soul MCP launcher. On Windows this normally points to `soul-mcp.exe` in the installation environment. Project installs bind the server to that project's graph. Codex sets the server working directory, and JSON configurations use the absolute graph path. Rerun `soul install` to update an older entry that uses the bare `soul-mcp` command, then reopen the project.
+
+### Global installation
+
+```sh
+soul install --global --platform codex
+# Or register all supported integrations:
+soul install --global --platform all
+```
+
+Global installs use the paths above relative to your home directory. Claude's MCP entry goes in `~/.claude.json`. Codex uses `$CODEX_HOME/config.toml` when `CODEX_HOME` is set, otherwise `~/.codex/config.toml`; its shared skill always goes in `~/.agents/skills/soul/SKILL.md`. Global `auto` checks assistant folders in your home directory and recognizes `CODEX_HOME`.
+
+Global setup does not add a home-directory `AGENTS.md` or create a shared graph. The MCP server selects the project from its startup working directory, walking upward for an existing graph or Git root. Launch your agent from the repository; use `--project` if the host starts MCP from another directory. A server stays bound to its selected project for its lifetime, so restart it when switching projects.
+
+### Missing command or skill
+
+1. Update the installed package from the Soul checkout with `uv tool install --force .`, then rerun the installer for the intended platform and scope.
+2. Restart the coding agent. In Codex, use `/skills` or type `$soul`; `/soul` is not a Codex skill command.
+3. Check that the skill or command file exists at the path listed above. Project Codex configuration also requires a trusted project.
+4. Check the agent's MCP status separately (`/mcp` in Codex). A visible skill and a connected MCP server are separate requirements. The skill can use `soul query` as a terminal fallback.
+
+Codex installs now write a skill instead of `.codex/prompts/soul.md`. Existing prompt files are left intact. The discovery paths and invocation syntax follow the [Codex skill guide](https://learn.chatgpt.com/docs/build-skills), [Claude Code skill guide](https://code.claude.com/docs/en/skills), and [Gemini custom-command guide](https://geminicli.com/docs/cli/custom-commands/).
 
 ## CLI commands
 
@@ -109,20 +130,3 @@ If your coding agent launches MCP outside your project directory, pass `--db /ab
 | [`.soul/soul.html`](../.soul/soul.html) | Standalone D3 graph viewer (search, click nodes, inspect edges) |
 
 *Note: `.soul/graph.rl` stores compiled policy/skill text alongside agent-submitted findings, error signatures, and decisions. Review recorded blackboard entries before sharing a `.rl` file publicly.*
-
-## Scripted retrieval results
-
-Reproduce anytime with `uv run python -m eval.run_benchmark`.
-
-* **Fixture (`eval/fixtures/flat-markdown/`):** A FastAPI inventory service, a repository policy, and 10 deliberately verbose `SKILL.md` manuals.
-* **Workload:** A scripted flat-Markdown workflow loads every manual upfront and has two subagents read the same source file. A scripted Soul workflow compiles the corpus once, routes the task under an 800-token budget, and lets the second subagent reuse the first subagent's recorded `Finding`. Both validate the endpoint via FastAPI `TestClient`.
-
-| Measurement | Flat Markdown | Soul (Relate) | Delta |
-| --- | --- | --- | --- |
-| **Task context tokens** | 20,444 | **471** | **-97.70%** |
-| **Run-time repository reads** | 13 | **1** | **-92.31%** |
-| **Duplicate source reads** | 1 | **0** | **100% skipped** |
-| **Identical failed executions** | 3 | **2** | Stopped on repeat |
-| **Retries blocked** | 0 | **1** | Circuit-breaker active |
-
-*Counts use `cl100k_base` over each complete payload. The separate `soul://anchors` resource contains 137 tokens (608 tokens combined with task context).*

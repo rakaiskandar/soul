@@ -1,6 +1,6 @@
 # ADR 003: Compare Codex runs with and without Soul
 
-Status: Accepted for a manually run benchmark. Live results are recorded separately.
+Status: Deferred. The `benchmark/` workspaces and `eval/` runners have been removed from this checkout. The design below is retained for a future benchmark; it is not currently runnable.
 
 ## Context
 

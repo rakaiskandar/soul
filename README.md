@@ -58,9 +58,23 @@ soul install --project --platform auto
 soul init .
 ```
 
-`install` registers the MCP server and native Soul command, and adds a thin `AGENTS.md` bootstrap. `auto` detects `.agents`, `.claude`, `.gemini`, `.cursor`, or `.codex`; if none exists, it uses `.agents`. Select one explicitly with `--platform codex`, for example.
+`install` registers the MCP server and a Soul skill or command, and adds a thin `AGENTS.md` bootstrap. `auto` detects `.agents`, `.claude`, `.gemini`, `.cursor`, or `.codex`; if none exists, it uses `.agents`. Select your agent explicitly with `--platform codex`, for example. The generic `.agents/mcp.json` is a template; agents do not all load it automatically.
 
-Reopen your coding agent to load the MCP configuration. Use `/soul` (or `$soul` for the installed Codex prompt) to start. See [platform paths and troubleshooting](docs/reference.md#platform-installation) for manual configuration and user-level installs.
+Restart your coding agent to load the MCP configuration and skill. In Codex, type `$soul` or select Soul through `/skills`. In Claude Code, Gemini CLI, and Cursor, use `/soul`. These entries come from installed skill or command files; registering an MCP prompt alone does not create the same command in every agent. See [platform paths and troubleshooting](docs/reference.md#platform-installation).
+
+### Install for all your projects
+
+The package installed by `uv tool install` is available on your user's PATH. Register its agent integration globally as a separate step:
+
+```sh
+soul install --global --platform codex
+```
+
+Replace `codex` with `claude`, `gemini`, or `cursor`, or use `--platform all`. `--user` remains an alias for `--global`. This installs into your home directory; Codex's MCP config honors `CODEX_HOME` when set, and its skill goes in `~/.agents/skills/soul/SKILL.md`.
+
+Start your coding agent from the project directory. Soul selects that project's `.soul/graph.rl` and initializes it on the first context request. Global installation shares the integration across projects; each project keeps its own rules and findings. If your agent starts MCP outside the project, use a project installation to bind the graph explicitly.
+
+To upgrade an existing installation from this checkout, run `uv tool install --force .`, then rerun `soul install --global --platform codex` and restart Codex. Older `.codex/prompts/soul.md` files are retained; new installs use a discoverable skill.
 
 ### Reach a first result
 
@@ -71,6 +85,17 @@ soul query "fix checkout address validation" --target src/checkout.py --budget 8
 ```
 
 This prints applicable rules, selected procedure steps, and relevant documents or findings within the 800-token budget. Replace the intent and target with your own task.
+
+### Daily workflow
+
+```mermaid
+flowchart TD
+    Task["Give your coding agent a task"] --> Context["Retrieve Soul context"]
+    Context --> Work["Follow the rules and implement the task"]
+    Work --> Verify["Run focused verification"]
+    Verify --> Record["Record findings, decisions, and failures"]
+    Record --> Result["Report the result to the user"]
+```
 
 In your coding agent, follow this workflow:
 
@@ -105,13 +130,9 @@ Run `soul init .` in a project to create or refresh these local files:
 
 The graph contains compiled instructions and agent-recorded memory. Personas and custom rules are edited in JSON; skills and project documents stay in their source files. Review recorded findings, errors, and decisions before sharing the graph.
 
-### Benchmark
+Inspect the compiled graph from the terminal with `soul stats`, or open `.soul/soul.html` in a browser to explore it.
 
-The [paired Codex benchmark](benchmark/README.md) asks the same model to build a Three.js lunar rover in two matching workspaces, with and without Soul. It compares correctness, screenshots, elapsed time, and model token usage.
-
-A separate scripted retrieval demo returns **471 context tokens from 20,444 Markdown tokens (97.7% fewer)**. This measures a controlled retrieval payload; it is not a live agent-session savings result. [Method and full results](docs/reference.md#scripted-retrieval-results)
-
-### Contribute to Soul
+## Contribute to Soul
 
 To work on Soul itself, run these commands inside the Soul checkout:
 
@@ -121,4 +142,11 @@ uv run python -m unittest discover -s tests -v
 uv build
 ```
 
-Core code lives in `src/soul/`, bundled assets in `src/assets/`, and tests in `tests/`. See the [documentation index](docs/README.md) for the CLI/MCP reference, graph design, and architecture decisions. Bundled D3 and tiktoken assets include their license notices.
+| Path | Contents |
+| --- | --- |
+| `src/soul/` | CLI, MCP server, graph compiler, context retrieval, and management tools. |
+| `src/assets/` | Graph viewer, logo, tokenizer data, and license notices. |
+| `tests/` | Unit and integration checks for Soul. |
+| `docs/` | CLI/MCP reference and architecture decisions. |
+
+See the [documentation index](docs/README.md) for configuration, graph design, and architecture decisions. Bundled D3 and tiktoken assets include their license notices.

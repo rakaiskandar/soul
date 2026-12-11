@@ -18,7 +18,7 @@ from rich.text import Text
 import typer
 
 from . import db, management, project_config
-from .installer import Platform, configure
+from .installer import INVOCATIONS, Platform, configure
 from .parser import git, read_text
 from .report import REPORT_INTENT, metrics, write_atomic
 from .retrieval import task_context, tokens
@@ -65,15 +65,20 @@ def print_json(data):
 @cli_errors
 def install(
     project: bool = typer.Option(False, "--project", help="Install in the project (default)."),
-    user: bool = typer.Option(False, "--user", help="Install in your home directory."),
+    user: bool = typer.Option(False, "--global", "--user", help="Install for your user across projects."),
     platform: Platform = typer.Option(Platform.auto, "--platform", case_sensitive=False),
 ):
-    """Install native /soul commands and MCP configuration."""
+    """Install agent skills/commands and MCP configuration."""
     if project and user:
-        raise typer.BadParameter("Choose either --project or --user.")
+        raise typer.BadParameter("Choose either --project or --global/--user.")
     root = Path.home() if user else db.project_root()
     platforms = configure(root, platform, user=user)
     console.print(f"Installed Soul for {', '.join(platforms)} in {root}", markup=False)
+    for name in platforms:
+        console.print(INVOCATIONS[name], markup=False)
+    if user:
+        console.print("Global setup keeps each project's graph separate. Start your agent from the project directory.")
+    console.print("Restart your coding agent to reload skills and MCP configuration.")
 
 @app.command()
 @cli_errors

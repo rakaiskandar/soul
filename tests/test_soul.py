@@ -10,6 +10,7 @@ from tempfile import TemporaryDirectory
 import time
 import tomllib
 import unittest
+from unittest.mock import patch
 
 from fastmcp import Client
 from fastmcp.client.transports import StdioTransport
@@ -219,8 +220,9 @@ startup_timeout_sec = 20
         home = self.root / "simulated-home"
         for platform in ("agents", "claude", "gemini", "cursor", "codex"):
             (home / f".{platform}").mkdir(parents=True)
-        self.assertEqual(configure(home, Platform.auto, user=True),
-                         ["agents", "claude", "gemini", "cursor", "codex"])
+        with patch.dict("os.environ", {"CODEX_HOME": ""}):
+            self.assertEqual(configure(home, Platform.auto, user=True),
+                             ["agents", "claude", "gemini", "cursor", "codex"])
         user_config = json.loads((home / ".claude.json").read_text())["mcpServers"]["soul"]
         self.assertEqual(user_config["args"][-2:], ["--db", ".soul/graph.rl"])
         user_codex = tomllib.loads((home / ".codex/config.toml").read_text())["mcp_servers"]["soul"]
