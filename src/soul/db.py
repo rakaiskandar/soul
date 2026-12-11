@@ -35,7 +35,16 @@ def open_db(db_path: Path, *, create: bool = False):
     # Keep this lock file in place. Unlinking it can split waiting processes
     # across two inodes on Unix.
     with FileLock(str(path) + ".soul.lock", timeout=60):
-        connection = relate.connect(str(path))
+        try:
+            connection = relate.connect(str(path))
+        except relate.Error as exc:
+            if "unsupported snapshot version" in str(exc).lower():
+                raise SoulError(
+                    "This graph was written by an incompatible Relate version. "
+                    "Open it with the Soul installation that created it; all clients sharing "
+                    "a graph must use the same supported storage-engine version."
+                ) from exc
+            raise
         try:
             if create:
                 for label, key in INDEXES.items():
@@ -269,9 +278,28 @@ def findings(db, paths):
     return rows(db, """
         MATCH (:SubTask)-[:PRODUCED]->(f:Finding)
         WHERE any(path IN $paths WHERE path <> '' AND
-                (f.target_path = path OR f.target_path STARTS WITH path + '/'))
-        RETURN DISTINCT f.target_path AS target, f.summary AS summary, f.created_at AS created
-        ORDER BY created DESC, target, summary LIMIT 30
+                (f.target_path = path OR f.target_path STARTS WITH path + '/'
+                 OR (f.target_path <> '' AND path STARTS WITH f.target_path + '/')))
+        WITH f.target_path AS target, f.summary AS summary, max(f.created_at) AS created
+        RETURN target, summary, created
+        ORDER BY CASE WHEN target IN $paths THEN 0 ELSE 1 END,
+                 created DESC, target, summary LIMIT 30
+    """, paths=paths)
+
+
+def decisions(db, paths):
+    if not any(paths):
+        return []
+    return rows(db, """
+        MATCH (s:SubTask)-[:DECIDED]->(d:Decision)
+        WHERE any(path IN $paths WHERE path <> '' AND
+                (s.target_path = path OR s.target_path STARTS WITH path + '/'
+                 OR (s.target_path <> '' AND path STARTS WITH s.target_path + '/')))
+        WITH s.target_path AS target, d.rationale AS rationale,
+             d.alternatives AS alternatives, max(d.created_at) AS created
+        RETURN target, rationale, alternatives, created
+        ORDER BY CASE WHEN target IN $paths THEN 0 ELSE 1 END,
+                 created DESC, target, rationale, alternatives LIMIT 30
     """, paths=paths)
 
 def stamp():
@@ -291,7 +319,7 @@ def personas(db, role=None, *, include_inactive=False):
     """, role=" ".join(role.split()) if role is not None else None, all=include_inactive)
 
 
-def dispatch(db, role, goal, target_path):
+def dispatch(db, role, goal, target_path, token_budget=1000):
     matches = personas(db, role)
     if not matches:
         raise SoulError(f"Unknown persona {role!r}. List personas to see available roles.")
@@ -301,6 +329,9 @@ def dispatch(db, role, goal, target_path):
     target_path = normalize_path(target_path)
     subtask = uuid4().hex
     rules = governing_rules(db, scopes(target_path), role=role)
+    from .retrieval import handoff_context
+
+    context = handoff_context(db, subtask, persona, rules, target_path, token_budget)
     rows(db, """
         MATCH (p:Persona {role:$role})
         CREATE (s:SubTask {id:$id, role:$role, goal:$goal, target_path:$path,
@@ -310,9 +341,7 @@ def dispatch(db, role, goal, target_path):
     """, role=role, id=subtask, goal=goal, path=target_path, stamp=stamp(),
         revision=persona["revision"], lens=persona["lens"], tools=persona["allowed_tools"],
         rules=json.dumps(rules, ensure_ascii=False))
-    return {"subtask_id": subtask, "lens": persona["lens"], "allowed_tools": persona["allowed_tools"],
-            "persona_revision": persona["revision"], "rules": rules,
-            "findings": findings(db, [target_path])}
+    return context
 
 
 def required(value, label):

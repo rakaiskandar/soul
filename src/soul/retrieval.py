@@ -1,12 +1,13 @@
 """Graph traversal and exact cl100k_base context budgets."""
 
 from functools import lru_cache
+import json
 import re
 
 import tiktoken
 from tiktoken.load import load_tiktoken_bpe
 
-from .db import SoulError, findings, governing_rules, normalize_path, rows, scopes
+from .db import SoulError, decisions, findings, governing_rules, normalize_path, personas, rows, scopes
 from .resources import asset_root
 
 @lru_cache(maxsize=1)
@@ -65,6 +66,8 @@ def matching_skills(db, intent):
         return [skill for _, skill in ranked[:3]]
     return [skill for skill in skills if skill["id"] == "builtin:verify-proof"]
 
+INACTIVE_DOCUMENT_STATUSES = frozenset({"deferred", "superseded", "deprecated", "rejected", "archived"})
+
 DOCUMENT_STOP_WORDS = frozenset("a an the and or to of in on for with from is it this that use using implement add feature docs md project".split())
 
 
@@ -78,6 +81,48 @@ def excerpt(text, limit=100):
     return prefix.decode("utf-8", errors="ignore").rstrip() + suffix
 
 
+def unique_evidence(items, fields):
+    """Deduplicate before applying response limits, keeping the ranked order."""
+    seen = set()
+    for item in items:
+        key = tuple(item[field] for field in fields)
+        if key not in seen:
+            seen.add(key)
+            yield item
+
+
+def handoff_context(db, subtask_id, persona, rules, target, token_budget):
+    """Budget the serialized JSON handoff while keeping persona guidance intact."""
+    if token_budget <= 0:
+        raise SoulError("Token budget must be positive.")
+    context = {"subtask_id": subtask_id, "lens": persona["lens"],
+               "allowed_tools": persona["allowed_tools"], "persona_revision": persona["revision"],
+               "rules": rules, "findings": [], "decisions": []}
+
+    def size():
+        return tokens(json.dumps(context, ensure_ascii=False))
+
+    used = size()
+    if used > token_budget:
+        raise SoulError(f"Persona guidance and applicable rules require {used} tokens. "
+                        f"Increase the budget from {token_budget}.")
+    candidates = (
+        ("findings", unique_evidence(findings(db, [target]), ("summary",)),
+         {"summary": 80}, 3),
+        ("decisions", unique_evidence(decisions(db, [target]), ("rationale", "alternatives")),
+         {"rationale": 80, "alternatives": 40}, 2),
+    )
+    for key, items, limits, count in candidates:
+        for item in items:
+            context[key].append({field: excerpt(value, limits[field]) if field in limits else value
+                                 for field, value in item.items()})
+            if size() > token_budget:
+                context[key].pop()
+            if len(context[key]) == count:
+                break
+    return context
+
+
 def matching_documents(db, intent, target_path=""):
     """Rank indexed project document sections against the task and optional path."""
     target = normalize_path(target_path)
@@ -86,7 +131,7 @@ def matching_documents(db, intent, target_path=""):
         return []
     sections = rows(db, """
         MATCH (d:Document)-[:HAS_SECTION]->(section:DocSection)
-        RETURN d.path AS path, d.title AS title, d.kind AS kind,
+        RETURN d.path AS path, d.title AS title, d.kind AS kind, d.status AS status,
                section.heading AS heading, section.text AS text
     """)
     ranked = []
@@ -94,6 +139,8 @@ def matching_documents(db, intent, target_path=""):
         path = section["path"]
         path_match = bool(target and (path == target or path.startswith(target + "/")
                                       or target.startswith(path + "/")))
+        if section["status"] in INACTIVE_DOCUMENT_STATUSES and not path_match:
+            continue
         heading_terms = terms(f"{path} {section['title']} {section['heading']}")
         body_terms = terms(section["text"])
         overlap = len(query_terms & heading_terms)
@@ -114,16 +161,28 @@ def matching_documents(db, intent, target_path=""):
             break
     return selected
 
-def task_context(db, intent, target_path="", token_budget=1000):
+def task_context(db, intent, target_path="", token_budget=1000, role=None):
     if token_budget <= 0:
         raise SoulError("Token budget must be positive.")
     target = normalize_path(target_path)
-    rules = governing_rules(db, scopes(target))
-    parts = ["## Soul rules", *(rule_line(rule) for rule in rules)]
+    persona = None
+    parts = []
+    if role is not None:
+        matches = personas(db, role)
+        if not matches:
+            raise SoulError(f"Unknown persona {role!r}. List personas to see available roles.")
+        persona = matches[0]
+        parts = ["## Soul persona",
+                 f"- Role: {persona['role']} (revision {persona['revision']})",
+                 f"- Lens: {persona['lens']}",
+                 f"- Tool guidance: {', '.join(persona['allowed_tools']) or '(none)'}", ""]
+    rules = governing_rules(db, scopes(target), role=persona["role"] if persona else None)
+    parts.extend(["## Soul rules", *(rule_line(rule) for rule in rules)])
     known_rules = {rule["id"] for rule in rules}
     used = tokens("\n".join(parts))
     if used > token_budget:
-        raise SoulError(f"Applicable Soul rules require {used} tokens. Increase the budget from {token_budget}.")
+        guidance = "Persona guidance and applicable rules" if persona else "Applicable Soul rules"
+        raise SoulError(f"{guidance} require {used} tokens. Increase the budget from {token_budget}.")
 
     def append(*lines):
         if tokens("\n".join([*parts, *lines])) > token_budget:
@@ -134,13 +193,13 @@ def task_context(db, intent, target_path="", token_budget=1000):
     documents = matching_documents(db, intent, target)
     document_paths = sorted({document["path"] for document in documents})
     header = "\n## Prior findings"
-    seen_findings = set()
-    for finding in findings(db, [target, *document_paths])[:3]:
-        if finding["summary"] in seen_findings:
-            continue
-        seen_findings.add(finding["summary"])
+    included = 0
+    for finding in unique_evidence(findings(db, [target, *document_paths]), ("summary",)):
         if append(*([header] if header else []), f"- {finding['target']}: {excerpt(finding['summary'], 80)}"):
             header = ""
+            included += 1
+        if included == 3:
+            break
 
     for skill in matching_skills(db, intent):
         steps = rows(db, """
@@ -164,6 +223,17 @@ def task_context(db, intent, target_path="", token_budget=1000):
             heading = ""
             known_rules.update(rule["id"] for rule in related_rules)
 
+    header = "\n## Prior decisions"
+    included = 0
+    for decision in unique_evidence(decisions(db, [target, *document_paths]), ("rationale", "alternatives")):
+        line = (f"- {decision['target']}: {excerpt(decision['rationale'], 80)}"
+                f"\n  Alternatives: {excerpt(decision['alternatives'], 40)}")
+        if append(*([header] if header else []), line):
+            header = ""
+            included += 1
+        if included == 2:
+            break
+
     failures = rows(db, """
         MATCH (s:SubTask)-[:FAILED_WITH]->(a:FailedAttempt)
         WHERE $target <> '' AND (s.target_path=$target OR s.target_path STARTS WITH $target + '/')
@@ -180,7 +250,8 @@ def task_context(db, intent, target_path="", token_budget=1000):
     # Document excerpts supplement procedures instead of consuming their budget.
     header = "\n## Relevant project documents"
     for document in documents:
-        line = f"- [{document['path']}#{document['heading']}] {excerpt(document['text'])}"
+        status = f" ({document['status']})" if document["status"] in INACTIVE_DOCUMENT_STATUSES else ""
+        line = f"- [{document['path']}#{document['heading']}]{status} {excerpt(document['text'])}"
         if append(*([header] if header else []), line):
             header = ""
     return "\n".join(parts)

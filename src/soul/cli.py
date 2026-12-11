@@ -1,6 +1,7 @@
 """Soul CLI and Git post-commit integration."""
 
 from functools import wraps
+from importlib.metadata import PackageNotFoundError, version as package_version
 import json
 import os
 from pathlib import Path
@@ -20,9 +21,9 @@ import typer
 from . import db, management, project_config
 from .installer import INVOCATIONS, Platform, configure
 from .parser import git, read_text
-from .report import REPORT_INTENT, metrics, write_atomic
+from .report import metrics, write_atomic
 from .retrieval import task_context, tokens
-from .synchronization import sync_root
+from .synchronization import complete_task as complete_project_task, sync_root
 
 app = typer.Typer(
     no_args_is_help=True,
@@ -36,6 +37,17 @@ app.add_typer(persona_app, name="persona")
 app.add_typer(hook_app, name="hook")
 console = Console()
 errors = Console(stderr=True)
+
+@app.callback(invoke_without_command=True)
+def main(version: bool = typer.Option(False, "--version", is_eager=True, help="Show the installed Soul version.")):
+    """Portable project personas, task-routed skills, and shared graph memory."""
+    if version:
+        try:
+            installed = package_version("soul")
+        except PackageNotFoundError:
+            installed = "development checkout"
+        console.print(f"Soul {installed}", markup=False)
+        raise typer.Exit()
 
 HOOK_START = "# soul:begin"
 HOOK_END = "# soul:end"
@@ -51,8 +63,8 @@ def cli_errors(func):
             raise typer.Exit(1) from exc
     return command
 
-def sync(root, *, incremental=False):
-    sync_root(root, incremental=incremental)
+def sync(root, *, incremental=False, report_options=None):
+    sync_root(root, incremental=incremental, report_options=report_options)
 
 def use_project():
     root = db.project_root()
@@ -82,9 +94,15 @@ def install(
 
 @app.command()
 @cli_errors
-def init(path: Path = typer.Argument(Path("."), exists=True, file_okay=False, resolve_path=True)):
+def init(
+    path: Path = typer.Argument(Path("."), exists=True, file_okay=False, resolve_path=True),
+    intent: str | None = typer.Option(None, "--intent", help="Include context metrics for this explicit task."),
+    target: str = typer.Option("", "--target", help="Project-relative target for --intent."),
+    role: str | None = typer.Option(None, "--role", help="Persona for --intent."),
+    budget: int = typer.Option(1000, "--budget", min=1),
+):
     """Compile a repository and generate the Markdown report and graph viewer."""
-    sync(path)
+    sync(path, report_options={"intent": intent, "target_path": target, "role": role, "token_budget": budget})
     outputs = Table.grid(padding=(0, 2))
     outputs.add_column(style="cyan", no_wrap=True)
     outputs.add_column(overflow="fold")
@@ -101,7 +119,15 @@ def init(path: Path = typer.Argument(Path("."), exists=True, file_okay=False, re
         console.print("Run these commands from the initialized repository.")
     command = "uv run soul" if os.environ.get("UV_RUN_RECURSION_DEPTH") else "soul"
     console.print(f"[cyan]Inspect[/cyan]  {command} stats")
-    console.print(f'[cyan]Query[/cyan]    {command} query "implement feature and verify test" --budget 800')
+    console.print(f'[cyan]Query[/cyan]    {command} query "<your task>" --budget 1000')
+
+@app.command()
+@cli_errors
+def complete(subtask_id: str):
+    """Mark a tracked task complete and refresh its project's report and viewer."""
+    root, _ = use_project()
+    print_json(complete_project_task(root, subtask_id))
+
 
 @app.command()
 @cli_errors
@@ -109,12 +135,13 @@ def query(
     intent: str,
     budget: int = typer.Option(800, "--budget", min=1),
     target: str = typer.Option("", "--target", help="Project-relative target file or directory."),
+    role: str | None = typer.Option(None, "--role", help="Include this persona's full lens, tool guidance, and rules."),
 ):
     """Print a token-budgeted task context."""
     root, store = use_project()
     sync_root(root, refresh_reports=False)
     with db.open_db(store) as connection:
-        context = task_context(connection, intent, target, budget)
+        context = task_context(connection, intent, target, budget, role)
     typer.echo(context)
     errors.print(f"{tokens(context)}/{budget} tokens (cl100k_base)", markup=False)
 
@@ -125,7 +152,8 @@ def node_name(data):
 @cli_errors
 def show_path(node_a: str, node_b: str):
     """Show the shortest undirected path between two indexed targets."""
-    _, store = use_project()
+    root, store = use_project()
+    sync_root(root, refresh_reports=False)
     with db.open_db(store) as connection:
         result = db.shortest_path(connection, node_a, node_b)
     if not result:
@@ -138,7 +166,8 @@ def show_path(node_a: str, node_b: str):
 @cli_errors
 def explain(target: str):
     """Inspect a file or symbol, its neighbors, scoped rules, and prior findings."""
-    _, store = use_project()
+    root, store = use_project()
+    sync_root(root, refresh_reports=False)
     with db.open_db(store) as connection:
         result = db.explain_target(connection, target)
     print_json(result)
@@ -158,7 +187,7 @@ def rule_add(text: str, scope: str = typer.Option("global", "--scope")):
 def rule_list(include_retired: bool = typer.Option(False, "--all", help="Include retired rules.")):
     """Show rule IDs, scopes, and current revisions."""
     root, store = use_project()
-    sync(root)
+    sync_root(root, refresh_reports=False)
     with db.open_db(store) as connection:
         print_json(management.list_rules(connection, include_retired=include_retired))
 
@@ -180,7 +209,7 @@ def rule_edit(
 def rule_history(rule_id: str):
     """Show the current rule and its previous revisions."""
     root, store = use_project()
-    sync(root)
+    sync_root(root, refresh_reports=False)
     with db.open_db(store) as connection:
         print_json(management.rule_history(connection, rule_id))
 
@@ -198,7 +227,7 @@ def rule_retire(rule_id: str):
 def persona_list():
     """Show the available personas and their configuration."""
     root, store = use_project()
-    sync(root)
+    sync_root(root, refresh_reports=False)
     with db.open_db(store) as connection:
         print_json(db.personas(connection))
 
@@ -214,7 +243,7 @@ def persona_add(
     update_project_config(project_config.add_persona, role, lens, tools, rule_ids)
     _, store = use_project()
     with db.open_db(store) as connection:
-        print_json(next(item for item in db.personas(connection) if item["role"].casefold() == role.casefold()))
+        print_json(next(item for item in db.personas(connection) if item["role"].casefold() == " ".join(role.split()).casefold()))
 
 @persona_app.command("edit")
 @cli_errors
@@ -234,16 +263,21 @@ def persona_edit(
                           rule_ids=[] if clear_rules else rule_ids or None)
     _, store = use_project()
     with db.open_db(store) as connection:
-        print_json(next(item for item in db.personas(connection) if item["role"].casefold() == role.casefold()))
+        print_json(next(item for item in db.personas(connection) if item["role"].casefold() == " ".join(role.split()).casefold()))
 
 
 @app.command()
 @cli_errors
-def stats():
-    """Show the graph inventory and exact Markdown versus context token counts."""
+def stats(
+    intent: str | None = typer.Option(None, "--intent", help="Include context metrics for this explicit task."),
+    target: str = typer.Option("", "--target"),
+    role: str | None = typer.Option(None, "--role"),
+    budget: int = typer.Option(1000, "--budget", min=1),
+):
+    """Show current graph inventory and optional task-specific context metrics."""
     _, store = use_project()
     with db.open_db(store) as connection:
-        data = metrics(connection)
+        data = metrics(connection, intent=intent, target_path=target, role=role, token_budget=budget)
     summary = Table(title="Soul graph", title_justify="left", header_style="bold cyan")
     summary.add_column("Metric")
     summary.add_column("Count", justify="right")
@@ -251,11 +285,15 @@ def stats():
         summary.add_row(label, f"{sum(data[key].values()):,}")
     summary.add_row("Raw Markdown tokens", f"{data['raw']:,}")
     summary.add_row("Pinned anchor tokens", f"{data['anchors']:,}")
-    summary.add_row("Example query tokens", f"{data['context']:,}")
+    if data["query"] is not None:
+        summary.add_row("Query context tokens", f"{data['context']:,} / {budget:,}")
     if data["reduction"] is not None:
-        summary.add_row("Token reduction", f"{data['raw'] - data['context']:+,} ({data['reduction']:+.2f}%)")
+        summary.add_row("Corpus minus query context", f"{data['raw'] - data['context']:+,} ({data['reduction']:+.2f}%)")
     console.print(summary)
-    console.print(f'Example intent: "{REPORT_INTENT}" (cl100k_base)', style="dim")
+    if data["query"] is not None:
+        console.print(f'Intent: "{intent}"; target: {target or "(project-wide)"}; role: {role or "(none)"} (cl100k_base)', style="dim")
+        console.print("Payload comparison only; excludes tool schemas, calls, bootstrap instructions, "
+                      "repeated retrievals, and agent work. Not measured session-token savings.", style="dim")
     inventory = Table(title="Graph inventory", title_justify="left", header_style="bold cyan")
     inventory.add_column("Kind", style="dim")
     inventory.add_column("Label")

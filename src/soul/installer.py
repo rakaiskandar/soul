@@ -4,7 +4,6 @@ from enum import Enum
 import json
 import os
 from pathlib import Path
-import shutil
 import sys
 
 import tomlkit
@@ -37,10 +36,15 @@ SLASH_PROMPT = """Use the Soul MCP server for this request.
 For status, inspect the soul://anchors resource or run soul stats.
 For a task, call get_task_context with the request, its project-relative target path
 if known, and a token budget of 1000. Follow the returned rules and ordered steps.
-Use dispatch_subtask before delegating and reuse its findings. Record verified
+Include role when the user requests a persona or the task has a clear role, such as Reviewer.
+Role-aware context works without launching a worker. Use dispatch_subtask to obtain
+a subtask ID before recording evidence or delegating, and reuse its findings. Record verified
 findings, failed attempts, and significant decisions in the shared graph.
 If Soul reports a circuit breaker, change strategy before attempting the action again.
 The first MCP request initializes and synchronizes the graph, including supported skills.
+Later context requests check local source changes and synchronize when needed.
+After verification and final evidence, call complete_task with the tracked subtask ID
+to mark it complete and refresh the report and viewer once.
 Without MCP, run `soul query "<intent>"` to synchronize and retrieve context.
 """
 BOOTSTRAP_TEXT = """<!-- soul:begin -->
@@ -53,18 +57,21 @@ Soul stores this repository's rules, procedures, and shared agent findings in
 
 - Call Soul's `get_task_context` with the user's intent.
 - Include the project-relative target path when known and start with a 1,000-token budget.
+- Include `role` when a persona is requested or clearly appropriate; this also works for solo tasks.
 - Follow the applicable rules and selected procedure.
 - Use the returned findings to avoid repeating repository scans.
 - Read source files as needed for the task. Load skill documents through Soul on demand.
 - The first MCP task-context request initializes and synchronizes the graph, including skills.
+- Later context requests check local source changes and synchronize when needed.
 - Without MCP, run `soul query "<intent>"` to sync and retrieve; use `soul init .` to refresh reports.
 
 ## Delegation and verification
 
-- Use `dispatch_subtask` to obtain a persona's lens and scoped context.
+- Use `dispatch_subtask` to obtain a subtask ID before recording evidence or delegating.
 - Save evidence with `record_finding` and choices with `record_decision`.
 - Log failed actions with `log_failed_attempt`. Change strategy when it trips the circuit breaker.
 - Run focused verification before completing the task.
+- After final evidence and verification, call `complete_task` with the tracked subtask ID to refresh the report and viewer.
 
 Use `$soul` in Codex or `/soul` in Claude Code, Gemini CLI, and Cursor.
 Run `soul stats` for a quick graph summary.
@@ -89,7 +96,8 @@ def merge_server(path, config, key, server, *, legacy=None):
     existing = servers.setdefault("soul", server)
     if not hasattr(existing, "setdefault"):
         raise SoulError(f"Soul's entry must be a mapping in {path}.")
-    if legacy and all(existing.get(field) == value for field, value in legacy.items()):
+    variants = legacy if isinstance(legacy, tuple) else (legacy,) if legacy else ()
+    if any(all(existing.get(field) == value for field, value in variant.items()) for variant in variants):
         existing.update(server)
     for field, value in server.items():
         if existing.setdefault(field, value) != value:
@@ -99,7 +107,7 @@ def merge_server(path, config, key, server, *, legacy=None):
 def installed_server(db_path=DB_PATH):
     python = Path(sys.executable).absolute()
     launcher = python.with_name("soul-mcp.exe" if os.name == "nt" else "soul-mcp")
-    executable = str(launcher) if launcher.is_file() else shutil.which("soul-mcp")
+    executable = str(launcher) if launcher.is_file() else None
     args = ["--db", db_path.as_posix()]
     if executable:
         return {"command": str(Path(executable).absolute()), "args": args}
@@ -108,9 +116,16 @@ def installed_server(db_path=DB_PATH):
 
 def codex_config(path, *, cwd=None):
     config = read_mapping(path, tomlkit.parse)
-    entry = merge_server(path, config, "mcp_servers", installed_server(), legacy=DEFAULT_SERVER)
+    server = installed_server(cwd.resolve() / DB_PATH if cwd is not None else DB_PATH)
+    entry = merge_server(path, config, "mcp_servers", server,
+                         legacy=(DEFAULT_SERVER, installed_server()))
     if cwd is not None:
-        entry.setdefault("cwd", str(cwd.resolve()))
+        expected = str(cwd.resolve())
+        existing_cwd = entry.setdefault("cwd", expected)
+        if not isinstance(existing_cwd, str) or Path(existing_cwd).resolve() != cwd.resolve():
+            raise SoulError(f"Existing Soul cwd in {path} points to another project. Reconcile that entry before installing.")
+    elif entry.get("cwd"):
+        raise SoulError(f"Global Soul entry in {path} has a fixed cwd. Remove it or use a project installation.")
     return tomlkit.dumps(config)
 
 def add_bootstrap(root):
@@ -165,6 +180,10 @@ def configure(root: Path, platform: Platform, *, user=False):
         else:
             changes.append((directory / "commands/soul.md", SLASH_PROMPT))
             changes.append((directory / "skills/soul/SKILL.md", skill))
+    for path, _ in changes:
+        if (path.name in {"SKILL.md", "soul.md", "soul.toml"} and path.exists()
+                and "Use the Soul MCP server for this request." not in read_text(path)):
+            raise SoulError(f"Existing {path} is not a generated Soul entry. Reconcile it before installing.")
     for path, text in changes:
         write_atomic(path, text)
     if not user:

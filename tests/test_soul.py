@@ -209,7 +209,7 @@ startup_timeout_sec = 20
         codex_soul = codex_entries["soul"]
         self.assertTrue(Path(codex_soul["command"]).is_absolute())
         self.assertTrue(Path(codex_soul["command"]).is_file())
-        self.assertEqual(codex_soul["args"][-2:], ["--db", ".soul/graph.rl"])
+        self.assertEqual(codex_soul["args"][-2:], ["--db", (self.root.resolve() / DB_PATH).as_posix()])
         self.assertEqual(Path(codex_soul["cwd"]), self.root.resolve())
         self.assertEqual(codex_soul["startup_timeout_sec"], 20)
         expected_launcher = Path(sys.executable).with_name("soul-mcp.exe" if sys.platform == "win32" else "soul-mcp")
@@ -248,7 +248,7 @@ description: first retrieval smoke test
                 self.assertEqual(names, {"get_task_context", "dispatch_subtask", "record_finding",
                                          "log_failed_attempt", "record_decision", "list_personas",
                                          "add_persona", "edit_persona", "list_rules", "add_rule",
-                                         "edit_rule", "retire_rule", "rule_history"})
+                                         "edit_rule", "retire_rule", "rule_history", "complete_task"})
                 self.assertIn("minimal-diffs", (await one.read_resource("soul://anchors"))[0].text)
                 first_context = await one.call_tool("get_task_context", {
                     "intent": "first retrieval smoke test", "token_budget": 800,

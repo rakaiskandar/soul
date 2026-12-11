@@ -67,11 +67,26 @@ def head(root):
     return result.stdout.decode().strip() if result.returncode == 0 else ""
 
 def walk(root):
+    boundary = Path(root).resolve()
+    visited = set()
     for directory, dirs, files in os.walk(root):
-        dirs[:] = sorted(name for name in dirs if name not in IGNORED
-                         and not (Path(directory) / name).is_symlink())
+        current = Path(directory)
+        resolved = current.resolve()
+        if resolved in visited or not resolved.is_relative_to(boundary):
+            dirs[:] = []
+            continue
+        visited.add(resolved)
+        candidates = []
+        for name in dirs:
+            child = current / name
+            if name in IGNORED or child.is_symlink() or getattr(child, "is_junction", lambda: False)():
+                continue
+            target = child.resolve()
+            if target.is_relative_to(boundary) and target not in visited:
+                candidates.append(name)
+        dirs[:] = sorted(candidates)
         for name in sorted(files):
-            file = Path(directory) / name
+            file = current / name
             if not file.is_symlink():
                 yield file
 
@@ -85,6 +100,18 @@ def normalize_tech(name):
     name = name.strip().lower()
     return TECH_ALIASES.get(name, name)
 
+def _manifest_mapping(value, file, field):
+    if not isinstance(value, dict):
+        raise SoulError(f"Manifest {file}: {field} must be a mapping.")
+    return value
+
+
+def _manifest_list(value, file, field):
+    if not isinstance(value, list):
+        raise SoulError(f"Manifest {file}: {field} must be a list.")
+    return value
+
+
 def manifest_stack(root):
     stack = {tech for marker, techs in STACK_MARKERS.items() if (root / marker).is_file()
              for tech in techs}
@@ -97,22 +124,30 @@ def manifest_stack(root):
             data = json.loads(read_text(file)) if name == "package.json" else tomllib.loads(read_text(file))
         except ValueError as exc:
             raise SoulError(f"Invalid manifest {file}: {exc}") from exc
+        if not isinstance(data, dict):
+            raise SoulError(f"Manifest {file} must contain a mapping.")
         if language == "python":
-            project = data.get("project", {})
-            requirements = list(project.get("dependencies", []))
-            for group in project.get("optional-dependencies", {}).values():
-                requirements.extend(group)
-            for group in data.get("dependency-groups", {}).values():
-                requirements.extend(item for item in group if isinstance(item, str))
+            project = _manifest_mapping(data.get("project", {}), file, "project")
+            requirements = list(_manifest_list(project.get("dependencies", []), file, "project.dependencies"))
+            optional = _manifest_mapping(project.get("optional-dependencies", {}), file, "project.optional-dependencies")
+            for group in optional.values():
+                requirements.extend(_manifest_list(group, file, "optional dependency group"))
+            groups = _manifest_mapping(data.get("dependency-groups", {}), file, "dependency-groups")
+            for group in groups.values():
+                requirements.extend(item for item in _manifest_list(group, file, "dependency group") if isinstance(item, str))
+            if not all(isinstance(item, str) for item in requirements):
+                raise SoulError(f"Manifest {file}: dependencies must contain requirement strings.")
             names = [re.split(r"[\s>=<!~;\[]", requirement.strip(), maxsplit=1)[0]
                      for requirement in requirements]
-            names.extend(data.get("tool", {}).get("poetry", {}).get("dependencies", {}))
+            tools = _manifest_mapping(data.get("tool", {}), file, "tool")
+            poetry = _manifest_mapping(tools.get("poetry", {}), file, "tool.poetry")
+            names.extend(_manifest_mapping(poetry.get("dependencies", {}), file, "tool.poetry.dependencies"))
             if (root / "uv.lock").is_file() or "uv" in data.get("tool", {}):
                 stack.add("uv")
         else:
             names = [key for section in ("dependencies", "devDependencies", "dev-dependencies",
                                          "peerDependencies", "build-dependencies")
-                     for key in data.get(section, {})]
+                     for key in _manifest_mapping(data.get(section, {}), file, section)]
             if language == "javascript":
                 manager = str(data.get("packageManager", "")).split("@", 1)[0]
                 if manager:
@@ -276,7 +311,11 @@ def save_document(db, namespace, doc, references):
 
     source = f"{namespace}:{doc.path}"
     declares_rules = doc.kind not in {"skill", "document"} or doc.path in references
-    digest = sha256(f"{doc.kind}\0{declares_rules}\0{doc.text}".encode()).hexdigest()
+    content = f"{doc.kind}\0{declares_rules}\0{doc.text}"
+    if doc.kind == "document":
+        # Recompile older graph documents to add lifecycle and unique section IDs.
+        content += "\0document-v2"
+    digest = sha256(content.encode()).hexdigest()
     known = rows(db, "MATCH (s:Source {id:$id}) RETURN s.digest AS digest", id=source)
     if known and known[0]["digest"] == digest:
         return
@@ -315,10 +354,12 @@ def save_document(db, namespace, doc, references):
         parts = PurePosixPath(doc.path).parts
         doc_type = "prd" if any(part.lower() in {"prd", "prds", "requirements"} for part in parts) \
             or re.search(r"\bPRD\b|product requirements", doc.body[:4000], re.I) else "document"
+        status = re.search(r"(?im)^Status:\s*(\w+)", doc.body[:2000])
         rows(db, """
             MERGE (d:Document {path:$path})
-            SET d.title=$title, d.kind=$kind, d.source=$source
-        """, path=doc.path, title=title, kind=doc_type, source=source)
+            SET d.title=$title, d.kind=$kind, d.source=$source, d.status=$status
+        """, path=doc.path, title=title, kind=doc_type, source=source,
+            status=status[1].lower() if status else "active")
         rows(db, """
             MATCH (d:Document {path:$path})-[:HAS_SECTION]->(section:DocSection)
             DETACH DELETE section
@@ -327,11 +368,17 @@ def save_document(db, namespace, doc, references):
         if not any(heading for heading, _ in document_sections):
             document_sections = [(title, doc.body.splitlines())]
         section_records = []
+        used_ids = set()
         for order, (heading, lines) in enumerate(document_sections):
             content = "\n".join(lines).strip()
             if not content:
                 continue
-            section_id = f"{doc.path}#{slug(heading) or 'overview'}"
+            base_id = f"{doc.path}#{slug(heading) or 'overview'}"
+            section_id, suffix = base_id, 1
+            while section_id in used_ids:
+                section_id = f"{base_id}-{suffix}"
+                suffix += 1
+            used_ids.add(section_id)
             section_records.append({"id": section_id, "heading": heading or title,
                                     "text": content, "order": order})
         rows(db, """

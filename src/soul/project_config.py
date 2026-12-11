@@ -43,7 +43,10 @@ def load_config(root: Path):
     return data
 
 def _write_config(root: Path, data):
-    write_atomic(root / CONFIG_PATH, json.dumps(data, ensure_ascii=False, indent=2) + "\n")
+    path = root / CONFIG_PATH
+    text = json.dumps(data, ensure_ascii=False, indent=2) + "\n"
+    if not path.exists() or path.read_text(encoding="utf-8-sig") != text:
+        write_atomic(path, text)
 
 def _history(entry, snapshot):
     history = entry.setdefault("history", [])
@@ -56,6 +59,9 @@ def _validate_list(data, key, identity):
     for item in values:
         if not isinstance(item, dict):
             raise db.SoulError(f".soul/config.json: each {key[:-1]} must be an object.")
+        history = item.get("history", [])
+        if not isinstance(history, list) or not all(isinstance(entry, dict) for entry in history):
+            raise db.SoulError(f".soul/config.json: {key} history must be a list of objects.")
         name = item.get(identity)
         if not isinstance(name, str) or not name.strip():
             if key == "rules" and identity == "id" and name is None:
@@ -221,6 +227,7 @@ def add_persona(root, role, lens, allowed_tools=(), rule_ids=()):
     return mutate(root, edit)
 
 def edit_persona(root, role, *, lens=None, allowed_tools=None, rule_ids=None):
+    role = db.required(" ".join(role.split()), "Persona role")
     def edit(data):
         persona = next((item for item in data["personas"]
                         if item["role"].casefold() == role.casefold()), None)
@@ -250,7 +257,7 @@ def edit_rule(root, rule_id, *, text=None, scope=None):
     root = Path(root).resolve()
     from .synchronization import sync_root
 
-    sync_root(root)
+    sync_root(root, refresh_reports=False)
     with db.open_db(root / db.DB_PATH) as connection:
         try:
             existing = management.get_rule(connection, rule_id)

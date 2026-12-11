@@ -2,14 +2,13 @@
 
 import argparse
 import json
-from threading import Lock
 from pathlib import Path
 
 from fastmcp import FastMCP
 
 from . import db, management
 from .retrieval import anchors, task_context, tokens
-from .synchronization import sync_root
+from .synchronization import ProjectSynchronizer, complete_task as complete_project_task
 
 def management_response(record):
     """Keep management replies compact; history has its own retrieval tool."""
@@ -19,22 +18,16 @@ def management_response(record):
 
 def create_server(db_path):
     db_path = Path(db_path).resolve()
+    if db_path.name != "graph.rl" or db_path.parent.name != ".soul":
+        raise db.SoulError("Use the project's .soul/graph.rl path for --db.")
     root = db_path.parent.parent
-    sync_lock = Lock()
-    synced = False
-
-    def ensure_synced():
-        nonlocal synced
-        if synced:
-            return
-        with sync_lock:
-            if not synced:
-                sync_root(root, refresh_reports=False)
-                synced = True
+    synchronizer = ProjectSynchronizer(root)
+    ensure_synced = synchronizer.ensure_synced
     server = FastMCP(
         "Soul",
         instructions="Call get_task_context before working in the repository. "
                      "Use the shared graph to record subagent evidence and avoid repeating failed actions. "
+                     "Call complete_task after final evidence and verification to refresh the report and viewer. "
                      "Change personas or rules only when the user requests that change.",
     )
 
@@ -64,45 +57,52 @@ def create_server(db_path):
                     f"\nPinned rules ({tokens(context)} tokens)\n{context}")
         return (
             "Call get_task_context with the following task as intent. Supply the project-relative "
-            "target path if known and a 1000-token budget. Follow the returned rules and procedure. "
+            "target path if known and a 1000-token budget. Include role when a persona is requested "
+            "or clearly appropriate, including for solo tasks. Follow the returned rules and procedure. "
             "Reuse recorded findings, record evidence and decisions, and change strategy when the "
             "circuit breaker trips.\n\nTask:\n" + task
         )
 
     @server.tool()
-    def get_task_context(intent: str, target_path: str = "", token_budget: int = 1000) -> str:
-        """Return governing rules, ordered procedures, failures, and findings within an exact token budget."""
+    def get_task_context(intent: str, target_path: str = "", token_budget: int = 1000,
+                         role: str | None = None) -> str:
+        """Return rules, ordered procedures and evidence, optionally with full persona guidance, within a token budget."""
         ensure_synced()
         with db.open_db(db_path) as connection:
-            return task_context(connection, intent, target_path, token_budget)
+            return task_context(connection, intent, target_path, token_budget, role)
 
     @server.tool()
-    def dispatch_subtask(role: str, goal: str, target_path: str = "") -> str:
-        """Create a subtask and return its ID, persona lens, allowed tools, scoped rules, and prior findings."""
+    def dispatch_subtask(role: str, goal: str, target_path: str = "", token_budget: int = 1000) -> str:
+        """Create a subtask with full persona/rules and bounded findings/decisions within a JSON token budget."""
         ensure_synced()
         with db.open_db(db_path) as connection:
-            return json.dumps(db.dispatch(connection, role, goal, target_path), ensure_ascii=False)
+            return json.dumps(db.dispatch(connection, role, goal, target_path, token_budget), ensure_ascii=False)
 
     @server.tool()
     def record_finding(subtask_id: str, target_path: str, summary: str) -> str:
         """Persist verified evidence for future agents working on the same path."""
-        ensure_synced()
+        ensure_synced(check_changes=False)
         with db.open_db(db_path) as connection:
             return json.dumps(db.record_finding(connection, subtask_id, target_path, summary))
 
     @server.tool()
     def log_failed_attempt(subtask_id: str, action_sig: str, error_msg: str) -> str:
         """Record a stable action signature and receive a circuit-breaker warning after two failures."""
-        ensure_synced()
+        ensure_synced(check_changes=False)
         with db.open_db(db_path) as connection:
             return json.dumps(db.log_failed_attempt(connection, subtask_id, action_sig, error_msg))
 
     @server.tool()
     def record_decision(subtask_id: str, rationale: str, alternatives: str) -> str:
         """Persist a decision and its alternatives for auditability."""
-        ensure_synced()
+        ensure_synced(check_changes=False)
         with db.open_db(db_path) as connection:
             return json.dumps(db.record_decision(connection, subtask_id, rationale, alternatives))
+
+    @server.tool()
+    def complete_task(subtask_id: str) -> str:
+        """Mark a tracked task complete and refresh report/viewer once; the host remains responsible for verification."""
+        return json.dumps(complete_project_task(root, subtask_id))
 
     @server.tool()
     def list_personas() -> str:
@@ -169,12 +169,16 @@ def create_server(db_path):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--db", type=Path, default=db.DB_PATH, help="Path to a Soul .rl store")
+    parser.add_argument("--db", type=Path, default=db.DB_PATH, help="Path to the project's .soul/graph.rl store")
     args = parser.parse_args()
     path = args.db
     if path == db.DB_PATH:
         path = db.project_root() / path
-    create_server(path).run(transport="stdio", show_banner=False)
+    try:
+        server = create_server(path)
+    except db.SoulError as exc:
+        parser.error(str(exc))
+    server.run(transport="stdio", show_banner=False)
 
 
 if __name__ == "__main__":
